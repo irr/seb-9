@@ -73,7 +73,7 @@ serves the v2 weights from your own hardware.
 
 ```sh
 make run                                    # start the server (downloads weights if missing)
-curl -s http://127.0.0.1:8000/health        # wait for {"status":"ok", ...}
+curl -s http://127.0.0.1:7000/health        # wait for {"status":"ok", ...}
 make test                                   # one request per question type
 make test-image                             # image decision test with assets/old-man.png
 make check                                  # offline unit tests, no weights needed
@@ -84,10 +84,13 @@ Requirements:
 - [uv](https://docs.astral.sh/uv/) (`uvx` is the only package manager used)
 - Python 3.12 (uvx fetches a managed Python if needed)
 - ~19 GB of disk for the weights, plus space for uvx's package cache
-- NVIDIA CUDA, Apple MPS, or CPU. CUDA is the verified path; CPU works but is slow
+- NVIDIA CUDA, AMD ROCm, Apple MPS, or CPU. CUDA is the verified path; CPU works but is
+  slow; the AMD ROCm path (e.g. Strix Halo / Radeon 8060S, `gfx1151`) is wired up but
+  needs verification on that hardware
 
-`run.sh` uses `CUDA_VISIBLE_DEVICES` (default `0`) to pick a GPU. On a host where GPU
-enumeration differs from `nvidia-smi` order, set it explicitly, e.g.
+`run.sh` uses `CUDA_VISIBLE_DEVICES` (default `0`) to pick an NVIDIA GPU and
+`HIP_VISIBLE_DEVICES` (default `0`) to pick an AMD GPU. On a host where GPU enumeration
+differs from `nvidia-smi` order, set it explicitly, e.g.
 `CUDA_VISIBLE_DEVICES=1 make run`.
 
 ### Package management: uvx + pyproject.toml
@@ -117,11 +120,62 @@ uvx --python 3.12 --with-editable . python -m seb_9b_v2 [--help|--version]
 ### Torch backend selection
 
 On Linux x86-64 the default PyPI `torch==2.16.0` wheel is CUDA-enabled. `run.sh`
-therefore **does not** pass `--torch-backend` by default; on this host that resolves
-`torch 2.16.0+cu132` with a working RTX A5000. `--torch-backend cpu` is passed only when
-`SEB_DEVICE=cpu` or when Linux has no visible NVIDIA GPU, or when you set
-`TORCH_BACKEND=cpu` explicitly. (In uv 0.10.4, `--torch-backend auto` selected a CPU wheel
-even on this GPU host, so the script does not use `auto`.)
+therefore **does not** pass `--torch-backend` by default when an NVIDIA GPU is visible; on
+such a host that resolves `torch 2.16.0+cu132` with a working RTX A5000.
+`--torch-backend cpu` is passed when `SEB_DEVICE=cpu`, or when the device is `auto` on
+Linux with no NVIDIA GPU. When `/dev/kfd` (or `rocm-smi`) shows an AMD GPU and no NVIDIA
+GPU, `run.sh` exports `HIP_VISIBLE_DEVICES` (default `0`), detects the host ROCm version
+from `/opt/rocm/.info/version` or `/opt/rocm/core-*/.info/version`, and selects the newest
+known PyTorch ROCm backend not newer than that host stack (e.g. host 10.2 → `rocm10.1`).
+`SEB_ROCM_BACKEND` overrides the detection. Available backends and their default torch
+pins:
+
+| ROCm backend | torch | torchvision |
+|---|---|---|
+| `rocm10.1` | `2.16.0` | `0.29.2` |
+| `rocm10.0` | `2.15.0` | `0.29.2` |
+| `rocm7.2` | `2.14.1` | `0.29.1` |
+| `rocm7.1` | `2.13.0` | `0.28.0` |
+| `rocm7.0` | `2.10.0` | `0.25.0` |
+| `rocm6.4` | `2.9.1` | `0.24.1` |
+
+Because the `pyproject.toml` torch pins target the verified CUDA path, `run.sh` passes a
+uv `--overrides` file selecting the torch/torchvision pair for the chosen backend. It
+always adds `--index https://download.pytorch.org/whl/<backend>` because
+`--torch-backend` only routes torch/torchvision/torchaudio to that index; dependencies
+such as `triton-rocm` would otherwise be looked up on PyPI and fail to resolve. uv 0.11
+only knows `--torch-backend` up to `rocm7.1`, so newer backends (`rocm7.2`, `rocm10.x`)
+are selected with `--index` plus the overrides only.
+
+Override versions with `SEB_ROCM_TORCH_VERSION` / `SEB_ROCM_TORCHVISION_VERSION` (for a
+newer ROCm index or a different pairing). Set `SEB_ROCM_BACKEND` (e.g. `rocm10.0`,
+`rocm7.1`) or `TORCH_BACKEND` explicitly if `uv` reports no solution. Match the backend
+to your host stack: a mismatched userspace wheel can segfault in `libhsa-runtime64.so` on
+the first GPU allocation. (In uv 0.10.4, `--torch-backend auto` selected a CPU wheel even
+on this GPU host, so the script does not use `auto`.) The CUDA and CPU paths are unchanged
+and keep the `pyproject.toml` pins.
+
+ROCm PyTorch exposes AMD GPUs through `torch.cuda`, so `SEB_DEVICE=auto` / `cuda` works
+unchanged. `pick_dtype()` defaults to `float16` on ROCm because fp16 is the fast path on
+consumer RDNA parts such as Strix Halo; override with `SEB_DTYPE=bfloat16` if you prefer.
+
+Strix Halo notes (`gfx1151`, unified memory):
+
+- Give the GPU enough UMA/VRAM in BIOS if you can (the checkpoint is ~18 GiB); on a
+  128 GB machine a 2 GiB VRAM carve-out still works via the GTT aperture, but raising
+  UMA can reduce memory pressure and avoid OOM on image/long prompts.
+- Use a PyTorch ROCm wheel that matches your host ROCm generation (auto-detected, or set
+  `SEB_ROCM_BACKEND`). On an ROCm stack that predates native `gfx1151` support, try
+  `HSA_OVERRIDE_GFX_VERSION=11.0.0 make run`.
+- By default the server uses the reference PyTorch linear-attention implementation. The
+  two known `causal_conv1d_fn` / `chunk_gated_delta_rule` fallback notices from
+  `transformers` are filtered out; real warnings still appear. Startup stays fast and
+  fully offline once weights are present.
+- `SEB_USE_KERNELS=1` opts into `transformers`/`kernels` hub kernels (re-kernelized after
+  `.to(device)`). On Strix Halo they speed up long prompts noticeably (measured 1200-token
+  request: ~2.47 s → ~1.55 s), but the `kernels` library resolves and verifies them against
+  the Hugging Face Hub on every start, adding ~17 s to model load and printing `Fetching …`
+  progress bars unless the cache is already warm. Default off (`0` or `auto`).
 
 ## Model download behavior
 
@@ -301,7 +355,7 @@ response, latency and checks for each:
    sketch style).
 
 ```sh
-make test-image          # or: BASE_URL=http://127.0.0.1:8000 ./test_image.sh
+make test-image          # or: BASE_URL=http://127.0.0.1:7000 ./test_image.sh
 ```
 
 Image inputs need the full multimodal checkpoint and more GPU memory than text-only
@@ -549,7 +603,7 @@ envelope: `confidence` is always the top option/level probability. The probabili
 |---|---|
 | arg parsing | `--smoke`, `--debug`, `--download-model`, `--version`, `--help` |
 | uvx check | verifies `uvx`; if missing, installs uv to `~/.local/bin` |
-| backend | if CPU was requested or Linux has no NVIDIA GPU, adds `--torch-backend cpu`; otherwise uses the default PyPI wheel; `TORCH_BACKEND` overrides |
+| backend | if CPU was requested or `auto` with no GPU on Linux, adds `--torch-backend cpu`; if an AMD GPU is detected without an NVIDIA GPU, sets `HIP_VISIBLE_DEVICES`, auto-selects a ROCm backend from the host ROCm version (or `SEB_ROCM_BACKEND`), adds its `--index` and torch/torchvision `--overrides` (plus `--torch-backend` for backends uv 0.11 knows); otherwise uses the default PyPI wheel; `TORCH_BACKEND` overrides |
 | env | exports `SEB_MODEL_DIR` (default `<repo>/models/seb-9b-v2`), `SEB_MODEL_ID`, `SEB_MODEL_REVISION`, `SEB_DEVICE`, `SEB_DTYPE`, `SEB_HOST`, `SEB_PORT`, `SEB_MAX_LENGTH`; maps `DEBUG=1` to `SEB_DEBUG=1` |
 | download | runs `uvx --python 3.12 --with-editable . seb-9b-v2 --download-model` (skipped for `--version`/`--download-model`, or with `SEB_SKIP_MODEL_DOWNLOAD=1`) |
 | exec | runs `uvx --python 3.12 --with-editable . seb-9b-v2 <args>` (the local package is built/cached by uvx from `pyproject.toml`) |
@@ -564,8 +618,10 @@ No `.venv` is created; `uvx` uses its isolated cache. The package entrypoint is
 1. Parses CLI flags (`--help`/`--version` exit before importing torch).
 2. Resolves/downloads the snapshot with `model_store.resolve_model_dir()`.
 3. Imports torch/transformers inside `Runtime.load()`, picks device
-   (`cuda` → `mps` → `cpu` for `auto`) and dtype (`auto`: bfloat16 where CUDA supports it,
-   float16 on pre-bf16 CUDA, float16 on MPS, bfloat16 on CPU).
+   (`cuda` → `mps` → `cpu` for `auto`, where `cuda` includes AMD ROCm) and dtype
+   (`auto`: bfloat16 where NVIDIA CUDA supports it, float16 on pre-bf16 CUDA, float16 on
+   ROCm and MPS, bfloat16 on CPU). With `SEB_USE_KERNELS=1` it then re-runs
+   `model.set_use_kernels(True)` with the model on the GPU (default off).
 4. Loads the full multimodal model with `AutoProcessor.from_pretrained(...)` and
    `AutoModelForImageTextToText.from_pretrained(..., dtype=..., low_cpu_mem_usage=True, local_files_only=True)`
    (`Qwen3_5ForConditionalGeneration`), moves it to the device, and calls `.eval()`.
@@ -582,7 +638,7 @@ device NVIDIA RTX A5000
 loading /home/ivanrocha/github/seb-9b/models/seb-9b-v2 on cuda (bfloat16)
 model ready
 warmed up on 2 requests in 4.3s
-serving http://0.0.0.0:8000/v1/systemone
+serving http://0.0.0.0:7000/v1/systemone
 ```
 
 On a CUDA host with no extra kernels installed, transformers prints two informational
@@ -592,7 +648,7 @@ reference PyTorch implementations. That is expected here and does not change the
 ### Step 3 — verify it is up
 
 ```sh
-curl -s http://127.0.0.1:8000/health
+curl -s http://127.0.0.1:7000/health
 ```
 
 ```json
@@ -672,7 +728,7 @@ request order.
 ```sh
 make test                                    # text noul/choice/score, local server
 make test-image                              # image tests: assets/old-man.png + X header URL
-BASE_URL=http://192.168.1.198:8000 ./test.sh # or any remote server
+BASE_URL=http://192.168.1.198:7000 ./test.sh # or any remote server
 STATE="Database replica lag is growing." BASE_URL=... ./test.sh
 ```
 
@@ -726,7 +782,7 @@ Each question object:
 Example:
 
 ```sh
-curl -s http://127.0.0.1:8000/v1/decisions \
+curl -s http://127.0.0.1:7000/v1/decisions \
   -H 'Content-Type: application/json' \
   -d '{
     "model": "seb-9b-v2",
@@ -797,7 +853,7 @@ Representative error bodies:
 
 ## Worked example
 
-Actual `NO_COLOR=1 make test` output against `http://127.0.0.1:8000` on the verified host
+Actual `NO_COLOR=1 make test` output against `http://127.0.0.1:7000` on the verified host
 (NVIDIA RTX A5000, bf16). The state is identical for all three requests:
 
 ```text
@@ -1062,10 +1118,11 @@ local path (`"url": "assets/old-man.png"`); paths outside the root are rejected 
 
 | Variable | Default | Description |
 |---|---|---|
-| `PORT` | `8000` | Server port (`run.sh` maps it to `SEB_PORT`) |
+| `PORT` | `7000` | Server port (`run.sh` maps it to `SEB_PORT`) |
 | `HOST` | `0.0.0.0` | Bind address (`run.sh` maps it to `SEB_HOST`) |
-| `SEB_DEVICE` | `auto` | `auto`, `cuda`, `mps`, or `cpu` |
+| `SEB_DEVICE` | `auto` | `auto`, `cuda` (NVIDIA or AMD ROCm), `mps`, or `cpu` |
 | `SEB_DTYPE` | `auto` | `auto`, `bfloat16`/`bf16`, `float16`/`fp16`, or `float32`/`fp32` |
+| `SEB_USE_KERNELS` | `0` | `1` enables `transformers`/`kernels` hub fast kernels (re-kernelized after `.to(device)`); default `0` (or `auto`) uses the reference PyTorch path with the two known fallback notices filtered |
 | `SEB_MODEL_DIR` | resolved (see above) | Explicit weights directory; downloaded there if incomplete |
 | `SEB_MODEL_ID` | `ironbcc/Seb-9B-v2` | Hugging Face repo to download (provenance override) |
 | `SEB_MODEL_REVISION` | `5dfc2c261a8f7ff4c9e8e3998a38214e5d6cf1b6` | Pinned weight revision; recorded in `.seb-revision`; mismatched snapshots are refused |
@@ -1074,11 +1131,15 @@ local path (`"url": "assets/old-man.png"`); paths outside the root are rejected 
 | `SEB_IMAGE_MAX_BYTES` | `20971520` (20 MiB) | Maximum decoded image size in bytes |
 | `SEB_DEBUG` | `0` | `1` to log requests, rendered prompts, answers, and latency |
 | `DEBUG` | `0` | `run.sh` alias that sets `SEB_DEBUG=1` |
-| `TORCH_BACKEND` | unset | Passed to `uvx --torch-backend` when set (e.g. `cpu`); unset means the default PyPI torch wheel |
-| `CUDA_VISIBLE_DEVICES` | `0` on CUDA hosts | GPU selection |
+| `TORCH_BACKEND` | unset | Passed to `uvx --torch-backend` when set (e.g. `cpu`, `rocm7.1`); unset means the default PyPI torch wheel, or `cpu`/ROCm per detection |
+| `SEB_ROCM_BACKEND` | auto from host ROCm version | ROCm backend used when an AMD GPU is detected and `TORCH_BACKEND` is unset (e.g. `rocm10.1`, `rocm7.1`) |
+| `SEB_ROCM_TORCH_VERSION` | per backend (`2.16.0` for `rocm10.1`, `2.13.0` for `rocm7.1`) | torch version pinned via uv `--overrides` on ROCm backends |
+| `SEB_ROCM_TORCHVISION_VERSION` | per backend (`0.29.2` for `rocm10.1`, `0.28.0` for `rocm7.1`) | torchvision version pinned via uv `--overrides` on ROCm backends |
+| `CUDA_VISIBLE_DEVICES` | `0` on CUDA hosts | NVIDIA GPU selection |
+| `HIP_VISIBLE_DEVICES` | `0` on ROCm hosts | AMD GPU selection |
 | `SEB_SKIP_MODEL_DOWNLOAD` | `0` | `1` skips the explicit pre-download step in `run.sh` |
 | `PYTHON_VERSION` | `3.12` | Python version requested from uvx |
-| `BASE_URL` | `http://127.0.0.1:8000` | Target for `test.sh` and `test_image.sh` |
+| `BASE_URL` | `http://127.0.0.1:7000` | Target for `test.sh` and `test_image.sh` |
 | `STATE` | built-in incident text | State used by `test.sh` |
 | `TIMEOUT` | `120` | Request timeout in `test.sh` / `test_image.sh` |
 
@@ -1109,7 +1170,10 @@ make run PORT=9000                            # different port
 SEB_DEVICE=cpu make run                       # force CPU
 SEB_DTYPE=float16 make run                    # override precision
 TORCH_BACKEND=cpu make run                    # force a CPU torch wheel
-CUDA_VISIBLE_DEVICES=1 make run               # choose another GPU
+SEB_ROCM_BACKEND=rocm10.1 make run            # pick the ROCm torch backend on AMD
+SEB_ROCM_TORCH_VERSION=2.16.0 SEB_ROCM_TORCHVISION_VERSION=0.29.2 make run  # custom ROCm pins
+CUDA_VISIBLE_DEVICES=1 make run               # choose another NVIDIA GPU
+HIP_VISIBLE_DEVICES=1 make run                # choose another AMD GPU
 make smoke                                    # load + one request, no HTTP
 make debug                                    # show rendered prompts and latency
 make test-image                               # local asset + remote URL image tests
@@ -1118,7 +1182,7 @@ SEB_IMAGE_MAX_BYTES=5000000 make run          # lower the decoded image size lim
 SEB_MAX_LENGTH=4096 make run                  # tighter prompt cap
 ./run.sh --download-model                     # ensure weights, print path, exit
 ./run.sh --version                            # model id + pinned revision
-BASE_URL=http://192.168.1.198:8000 ./test.sh   # test a remote server
+BASE_URL=http://192.168.1.198:7000 ./test.sh   # test a remote server
 NO_COLOR=1 make test                          # plain output for logs
 ```
 
@@ -1216,6 +1280,12 @@ Notes:
 | `uvx: command not found` | run via `./run.sh` (installs uv if missing) or install uv from https://docs.astral.sh/uv/ |
 | CUDA unavailable / CPU used on a GPU host | check `CUDA_VISIBLE_DEVICES`, driver, and that the uvx environment resolved a CUDA wheel (`torch.__version__` should end in `+cu...`); set `TORCH_BACKEND` explicitly if needed |
 | CUDA out of memory | another process is using the GPU, or the prompt is very long; free the GPU, pick another with `CUDA_VISIBLE_DEVICES`, or lower `SEB_MAX_LENGTH` |
+| AMD GPU not detected / CPU used on a Strix Halo host | check `/dev/kfd` and `rocm-smi`; ensure a ROCm torch wheel was resolved (`torch.__version__` contains `+rocm...`, startup prints `device ... (rocm ...)`); set `SEB_ROCM_BACKEND` or `TORCH_BACKEND=rocm...` explicitly |
+| `No solution found ... no version of torch==2.16.0` on ROCm | the backend has no wheel for the CUDA pin; pick a mapped backend (`rocm7.1`/`rocm7.0`/`rocm6.4`) or set `SEB_ROCM_TORCH_VERSION` / `SEB_ROCM_TORCHVISION_VERSION` to an available pair |
+| `No solution found ... triton-rocm==...` on ROCm | the ROCm index is not being consulted for torch dependencies; ensure `run.sh` passes `--index https://download.pytorch.org/whl/<backend>` alongside `--torch-backend` |
+| Segfault (`Error 139`) in `libhsa-runtime64.so` on first GPU allocation | ROCm wheel generation doesn't match the host stack; let auto-detection pick the matching backend or set `SEB_ROCM_BACKEND` (e.g. `rocm10.1` on a ROCm 10.x host) |
+| `gfx1151` unsupported or HIP errors on older ROCm | use a newer ROCm/torch wheel (ROCm 7.x has native Strix Halo support) or try `HSA_OVERRIDE_GFX_VERSION=11.0.0` |
+| ROCm out of memory | increase the UMA/VRAM allocation in BIOS, close other GPU users, or lower `SEB_MAX_LENGTH`; text-only needs ~18 GiB plus activations |
 | `choice requires 2-160 options` / `score requires 2-10 levels` | v2's wide key scheme has 160 choice keys and 10 score keys; split a larger choice into stages |
 | `noul criteria only accepts 'true' and 'false'` | use only those keys, or omit `criteria` |
 | `image URL must be a base64 data URL ...` | a `data:` URL had an unsupported MIME/shape; use `data:image/png|jpeg|webp;base64,...` |

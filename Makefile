@@ -1,4 +1,4 @@
-PORT ?= 8000
+PORT ?= 7000
 HOST ?= 0.0.0.0
 
 export PORT HOST

@@ -14,6 +14,7 @@ softmax over the logits of the option-key tokens (Y/N, wide choice keys,
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import threading
@@ -70,9 +71,10 @@ Environment:
   SEB_MODEL_ID         Hugging Face repo id (default {MODEL_ID})
   SEB_MODEL_REVISION   pinned revision (default {MODEL_REVISION})
   SEB_HOST             bind address (default 127.0.0.1)
-  SEB_PORT             port (default 8000)
-  SEB_DEVICE           auto, cuda, mps, or cpu (default auto)
+  SEB_PORT             port (default 7000)
+  SEB_DEVICE           auto, cuda (NVIDIA or AMD ROCm), mps, or cpu (default auto)
   SEB_DTYPE            auto, bfloat16, float16, or float32 (default auto)
+  SEB_USE_KERNELS      1 to enable transformers/kernels hub fast kernels (default 0)
   SEB_MAX_LENGTH       maximum tokens per question prompt (default 32768)
   SEB_IMAGE_ROOT       allow local image paths only inside this directory
   SEB_IMAGE_MAX_BYTES  maximum decoded image bytes (default {MAX_IMAGE_BYTES})
@@ -112,6 +114,11 @@ def pick_device(torch, requested: str) -> str:
     return "cpu"
 
 
+def is_rocm(torch) -> bool:
+    """True when torch is a ROCm build exposing AMD GPUs through torch.cuda."""
+    return bool(getattr(torch.version, "hip", None))
+
+
 def pick_dtype(torch, requested: str, device: str):
     if requested != "auto":
         aliases = {
@@ -129,6 +136,10 @@ def pick_dtype(torch, requested: str, device: str):
                 f"SEB_DTYPE must be auto or one of {', '.join(sorted(aliases))}"
             ) from None
     if device.startswith("cuda"):
+        # ROCm exposes the GPU as "cuda", but bf16 is not the fast path on
+        # consumer RDNA parts such as Strix Halo (gfx1151); fp16 is.
+        if is_rocm(torch):
+            return torch.float16
         return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     if device == "mps":
         return torch.float16
@@ -137,6 +148,34 @@ def pick_dtype(torch, requested: str, device: str):
 
 def dtype_name(dtype) -> str:
     return str(dtype).removeprefix("torch.")
+
+
+def kernels_requested(requested: str, torch, device: str) -> bool:
+    value = requested.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off", "auto"}:
+        return False
+    raise ValueError("SEB_USE_KERNELS must be 1 or 0")
+
+
+class FallbackWarningFilter(logging.Filter):
+    """Drop the two known linear-attention fallback notices from transformers."""
+
+    _PREFIXES = (
+        "`causal_conv1d_fn` is falling back to its reference PyTorch implementation",
+        "`chunk_gated_delta_rule` is falling back to its reference PyTorch implementation",
+    )
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        return not any(message.startswith(prefix) for prefix in self._PREFIXES)
+
+
+def install_fallback_warning_filter() -> None:
+    logger = logging.getLogger("transformers.integrations.hub_kernels")
+    if not any(isinstance(f, FallbackWarningFilter) for f in logger.filters):
+        logger.addFilter(FallbackWarningFilter())
 
 
 class Runtime:
@@ -151,6 +190,7 @@ class Runtime:
         model_name: str = MODEL_NAME,
         device_request: str = "auto",
         dtype_request: str = "auto",
+        use_kernels_request: str = "0",
         max_length: int = 32768,
         debug: bool = False,
         image_root: str | None = None,
@@ -162,6 +202,7 @@ class Runtime:
         self.model_name = model_name
         self.device_request = device_request
         self.dtype_request = dtype_request
+        self.use_kernels_request = use_kernels_request
         self.max_length = max_length
         self.debug = debug
         self.image_root = image_root
@@ -179,6 +220,9 @@ class Runtime:
         self.lock = threading.Lock()
 
     def load(self) -> None:
+        # Keep Triton 3.9's default FP fusion and silence its transition notice.
+        os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
+        install_fallback_warning_filter()
         import torch
         import transformers
         from transformers import AutoModelForImageTextToText, AutoProcessor
@@ -192,7 +236,11 @@ class Runtime:
             f"torch {torch.__version__}  transformers {transformers.__version__}", flush=True
         )
         if self.device.startswith("cuda"):
-            print(f"device {torch.cuda.get_device_name(self.device)}", flush=True)
+            backend = f"rocm {torch.version.hip}" if is_rocm(torch) else "cuda"
+            print(
+                f"device {torch.cuda.get_device_name(self.device)} ({backend})",
+                flush=True,
+            )
         print(
             f"loading {self.model_dir} on {self.device} ({dtype_name(self.dtype)})", flush=True
         )
@@ -205,6 +253,22 @@ class Runtime:
         )
         model = model.to(self.device)
         model.eval()
+        if kernels_requested(self.use_kernels_request, torch, self.device):
+            # from_pretrained() kernelizes while the model is still on CPU, so
+            # device-specific hub kernels (e.g. the gfx1151 one) only apply if
+            # we re-run kernelization after moving to the accelerator.
+            try:
+                model.set_use_kernels(True)
+                print("using hub kernels", flush=True)
+            except Exception as exc:
+                try:
+                    model.reset_kernels()
+                except Exception:
+                    pass
+                print(
+                    f"hub kernels unavailable ({exc}); using reference PyTorch fallbacks",
+                    flush=True,
+                )
         self.processor = processor
         self.tokenizer = processor.tokenizer
         self.model = model
@@ -483,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
 
     smoke, debug, download_only = parse_cli(sys.argv[1:] if argv is None else argv)
     host = os.environ.get("SEB_HOST", "127.0.0.1")
-    port = int(os.environ.get("SEB_PORT", "8000"))
+    port = int(os.environ.get("SEB_PORT", "7000"))
     max_length = int(os.environ.get("SEB_MAX_LENGTH", "32768"))
     image_root = os.environ.get("SEB_IMAGE_ROOT") or None
     image_max_bytes = int(os.environ.get("SEB_IMAGE_MAX_BYTES", str(MAX_IMAGE_BYTES)))
@@ -504,6 +568,8 @@ def main(argv: list[str] | None = None) -> int:
         revision=revision,
         device_request=os.environ.get("SEB_DEVICE", "auto").strip().lower() or "auto",
         dtype_request=os.environ.get("SEB_DTYPE", "auto").strip().lower() or "auto",
+        use_kernels_request=os.environ.get("SEB_USE_KERNELS", "0").strip().lower()
+        or "0",
         max_length=max_length,
         debug=debug,
         image_root=image_root,

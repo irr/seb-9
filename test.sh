@@ -3,7 +3,7 @@
 # Server must already be running (./run.sh).
 #
 #   ./test.sh
-#   BASE_URL=http://127.0.0.1:8000 ./test.sh
+#   BASE_URL=http://127.0.0.1:7000 ./test.sh
 #   STATE="Database replica lag is growing." BASE_URL=... ./test.sh
 #
 # Pretty-prints every request and response, coloured on a terminal. JSON is rendered
@@ -12,7 +12,7 @@
 
 set -euo pipefail
 
-BASE_URL="${BASE_URL:-http://127.0.0.1:8000}"
+BASE_URL="${BASE_URL:-http://127.0.0.1:7000}"
 STATE="${STATE:-Checkout has been failing for every customer for the last hour. Orders are blocked and support is getting refund demands.}"
 TIMEOUT="${TIMEOUT:-120}"
 WIDTH="${WIDTH:-70}"

@@ -59,5 +59,72 @@ class CliTests(unittest.TestCase):
         self.assertIn("unknown argument: --nope", err.getvalue())
 
 
+class DtypeTests(unittest.TestCase):
+    def fake_torch(self, hip=None, bf16=True):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            version=SimpleNamespace(hip=hip),
+            float32="float32",
+            float16="float16",
+            bfloat16="bfloat16",
+            cuda=SimpleNamespace(is_bf16_supported=lambda: bf16),
+        )
+
+    def test_rocm_cuda_uses_float16(self):
+        torch = self.fake_torch(hip="7.1.0", bf16=True)
+        self.assertTrue(server.is_rocm(torch))
+        self.assertEqual(server.pick_dtype(torch, "auto", "cuda"), "float16")
+
+    def test_nvidia_cuda_uses_bfloat16_when_supported(self):
+        torch = self.fake_torch(bf16=True)
+        self.assertFalse(server.is_rocm(torch))
+        self.assertEqual(server.pick_dtype(torch, "auto", "cuda"), "bfloat16")
+        torch = self.fake_torch(bf16=False)
+        self.assertEqual(server.pick_dtype(torch, "auto", "cuda"), "float16")
+
+    def test_explicit_dtype_overrides_defaults(self):
+        torch = self.fake_torch(hip="7.1.0")
+        self.assertEqual(server.pick_dtype(torch, "bf16", "cuda"), "bfloat16")
+        self.assertEqual(server.pick_dtype(torch, "auto", "cpu"), "bfloat16")
+        self.assertEqual(server.pick_dtype(torch, "auto", "mps"), "float16")
+
+    def test_kernels_requested(self):
+        rocm = self.fake_torch(hip="10.1.0")
+        cuda = self.fake_torch()
+        self.assertFalse(server.kernels_requested("auto", rocm, "cuda"))
+        self.assertFalse(server.kernels_requested("auto", cuda, "cuda"))
+        self.assertFalse(server.kernels_requested("0", rocm, "cuda"))
+        self.assertTrue(server.kernels_requested("1", rocm, "cuda"))
+        self.assertTrue(server.kernels_requested("true", cuda, "cuda"))
+        with self.assertRaises(ValueError):
+            server.kernels_requested("maybe", rocm, "cuda")
+
+    def test_fallback_warning_filter_only_drops_known_notices(self):
+        import logging
+
+        filt = server.FallbackWarningFilter()
+        known = logging.LogRecord(
+            "transformers.integrations.hub_kernels",
+            logging.WARNING,
+            __file__,
+            0,
+            "`causal_conv1d_fn` is falling back to its reference PyTorch implementation because x",
+            (),
+            None,
+        )
+        other = logging.LogRecord(
+            "transformers.integrations.hub_kernels",
+            logging.WARNING,
+            __file__,
+            0,
+            "some other warning",
+            (),
+            None,
+        )
+        self.assertFalse(filt.filter(known))
+        self.assertTrue(filt.filter(other))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -255,14 +255,15 @@ rejected.
 | `REMOTE_USER_AGENT` | `Twitterbot/1.0` | `src/seb_9b_v2/images.py` |
 | Supported image MIME types | `image/png`, `image/jpeg`, `image/webp` | `src/seb_9b_v2/images.py` |
 | `usage.output_tokens` | always `0` | `src/seb_9b_v2/server.py` |
-| `HOST` / `PORT` (run.sh) | `0.0.0.0` / `8000` | `run.sh` |
-| `SEB_HOST` / `SEB_PORT` (direct server) | `127.0.0.1` / `8000` | `src/seb_9b_v2/server.py` |
+| `HOST` / `PORT` (run.sh) | `0.0.0.0` / `7000` | `run.sh` |
+| `SEB_HOST` / `SEB_PORT` (direct server) | `127.0.0.1` / `7000` | `src/seb_9b_v2/server.py` |
 | Log payload truncation | 500 characters (`MAX_LOG_BODY`) | `src/seb_9b_v2/server.py` |
 
 ### 3.6 Configuration surface
 
 `run.sh` reads `PORT`, `HOST`, `SEB_DEVICE`, `SEB_DTYPE`, `SEB_MAX_LENGTH`, `SEB_MODEL_ID`,
-`SEB_MODEL_REVISION`, `SEB_MODEL_DIR`, `TORCH_BACKEND`, `PYTHON_VERSION`, `DEBUG`,
+`SEB_MODEL_REVISION`, `SEB_MODEL_DIR`, `TORCH_BACKEND`, `SEB_ROCM_BACKEND`,
+`SEB_ROCM_TORCH_VERSION`, `SEB_ROCM_TORCHVISION_VERSION`, `PYTHON_VERSION`, `DEBUG`,
 `SEB_SKIP_MODEL_DOWNLOAD`. It exports `SEB_MODEL_DIR` (default
 `<repository>/models/seb-9b-v2`), `SEB_HOST`, `SEB_PORT`, `SEB_MODEL_ID`,
 `SEB_MODEL_REVISION`, `SEB_DEVICE`, `SEB_DTYPE`, `SEB_MAX_LENGTH`, and (when `DEBUG=1`)
@@ -271,8 +272,8 @@ and `SEB_SMOKE` pass through untouched.
 
 The server reads these variables in `main()`: `SEB_HOST`, `SEB_PORT`, `SEB_MAX_LENGTH`,
 `SEB_IMAGE_ROOT`, `SEB_IMAGE_MAX_BYTES`, `SEB_MODEL_ID`, `SEB_MODEL_REVISION`,
-`SEB_MODEL_DIR` (inside `model_store`), `SEB_DEVICE`, `SEB_DTYPE`, `SEB_SMOKE`,
-`SEB_DEBUG`.
+`SEB_MODEL_DIR` (inside `model_store`), `SEB_DEVICE`, `SEB_DTYPE`, `SEB_USE_KERNELS`,
+`SEB_SMOKE`, `SEB_DEBUG`.
 
 ## 4. Component responsibilities
 
@@ -307,7 +308,8 @@ while still resolving dependencies from `pyproject.toml`.
 |---|---|
 | `parse_cli(argv)` | Parse `--smoke`, `--debug`, `--download-model`; handle `--help` / `--version` before torch is imported |
 | `pick_device(torch, requested)` | `auto` → `cuda` → `mps` → `cpu`; explicit values returned as-is |
-| `pick_dtype(torch, requested, device)` | `auto` → bf16 on bf16-capable CUDA, fp16 on older CUDA and MPS, bf16 on CPU; explicit aliases supported |
+| `is_rocm(torch)` | True when `torch.version.hip` is set (AMD ROCm build exposed via `torch.cuda`) |
+| `pick_dtype(torch, requested, device)` | `auto` → fp16 on ROCm, bf16 on bf16-capable NVIDIA CUDA, fp16 on older CUDA and MPS, bf16 on CPU; explicit aliases supported |
 | `Runtime.__init__` | Store model identity, paths, limits, image policy, lock; no heavy imports |
 | `Runtime.load()` | Import torch/transformers, load `AutoProcessor` + `AutoModelForImageTextToText`, move to device, set eval mode, resolve effective max length |
 | `Runtime._probabilities()` | Softmax a selected subset of vocabulary logits for the option-key token IDs |
@@ -409,7 +411,10 @@ Key decisions:
 | `--help` | Shell prints its own header and exits; Python is not started |
 | `--version` or `--download-model` | `NEEDS_MODEL=0` in the shell; Python handles the flag |
 | NVIDIA device visible, `SEB_DEVICE` is not `cpu`/`mps*`, `TORCH_BACKEND` unset | `CUDA_VISIBLE_DEVICES` defaults to `0`; no `--torch-backend` flag (default PyPI torch wheel is CUDA-enabled on Linux) |
-| `SEB_DEVICE=cpu`, or `auto` on Linux without NVIDIA, and `TORCH_BACKEND` unset | Pass `--torch-backend cpu` |
+| AMD GPU visible (`/dev/kfd` or `rocm-smi`), no NVIDIA device, `SEB_DEVICE` is not `cpu`/`mps*`, `TORCH_BACKEND` unset | `HIP_VISIBLE_DEVICES` defaults to `0`; detect host ROCm version (`.info/version`), choose newest known backend ≤ host (`rocm10.1 rocm10.0 rocm7.2 rocm7.1 rocm7.0 rocm6.4`), or use `SEB_ROCM_BACKEND`; fallback `rocm7.1` with a warning |
+| Effective backend starts with `rocm` | Pass `--index https://download.pytorch.org/whl/<backend>` so `triton-rocm` and other torch deps resolve from the ROCm index, not PyPI; pass `--torch-backend` only for backends uv 0.11 knows (`<= rocm7.1`) |
+| Effective backend starts with `rocm` and a version mapping/override exists | Write `torch==…` / `torchvision==…` to a temp file and pass `--overrides` to both uvx calls; remove it on shell exit. Defaults: `rocm10.1` → 2.16.0/0.29.2, `rocm10.0` → 2.15.0/0.29.2, `rocm7.2` → 2.14.1/0.29.1, `rocm7.1` → 2.13.0/0.28.0, `rocm7.0` → 2.10.0/0.25.0, `rocm6.4` → 2.9.1/0.24.1; `SEB_ROCM_TORCH_VERSION` / `SEB_ROCM_TORCHVISION_VERSION` override |
+| `SEB_DEVICE=cpu`, or `auto` on Linux without any GPU, and `TORCH_BACKEND` unset | Pass `--torch-backend cpu` |
 | `TORCH_BACKEND` set explicitly | Pass it through verbatim |
 | Non-Linux/non-NVIDIA with no override (e.g. macOS) | No torch-backend flag |
 | `SEB_SKIP_MODEL_DOWNLOAD=1` | Skip the pre-download `--download-model` call; server still resolves/downloads lazily in main |
@@ -446,7 +451,7 @@ flowchart TD
 | Variable | Default | Use |
 |---|---|---|
 | `SEB_HOST` | `127.0.0.1` | Bind host (run.sh sets `0.0.0.0` unless overridden) |
-| `SEB_PORT` | `8000` | Bind port |
+| `SEB_PORT` | `7000` | Bind port |
 | `SEB_MAX_LENGTH` | `32768` | Requested prompt cap |
 | `SEB_IMAGE_ROOT` | unset (`None`) | Enables local image paths under this directory |
 | `SEB_IMAGE_MAX_BYTES` | `20,971,520` | Maximum decoded image bytes |
@@ -455,6 +460,7 @@ flowchart TD
 | `SEB_MODEL_DIR` | unset (run.sh exports `<repo>/models/seb-9b-v2`) | Explicit snapshot directory; direct CLI falls back to `./models/seb-9b-v2` under the current working directory |
 | `SEB_DEVICE` | `auto` | Device request |
 | `SEB_DTYPE` | `auto` | Dtype request |
+| `SEB_USE_KERNELS` | `0` | `1` re-runs `model.set_use_kernels(True)` after `.to(device)` so hub kernels apply; `0`/`auto` uses the reference path (default) |
 | `SEB_SMOKE` / `SEB_DEBUG` | `0` | Env equivalents of `--smoke` / `--debug` |
 
 ### 5.3 Runtime loading and warm-up
@@ -473,6 +479,7 @@ flowchart TD
 
    | `SEB_DTYPE` / device | Dtype |
    |---|---|
+   | `auto` + ROCm (`torch.version.hip`) | `float16` |
    | `auto` + CUDA with `torch.cuda.is_bf16_supported()` | `bfloat16` |
    | `auto` + CUDA without bf16 support | `float16` |
    | `auto` + MPS | `float16` |
@@ -482,9 +489,17 @@ flowchart TD
 4. `AutoProcessor.from_pretrained(model_dir, local_files_only=True)`.
 5. `AutoModelForImageTextToText.from_pretrained(model_dir, dtype=..., low_cpu_mem_usage=True, local_files_only=True)` → `Qwen3_5ForConditionalGeneration` (760 weight tensors on the pinned snapshot).
 6. `model.to(device)` and `model.eval()`.
-7. `self.tokenizer = processor.tokenizer`.
-8. Effective max length = `min(SEB_MAX_LENGTH, text_config.max_position_embeddings)`.
-9. Prints `torch … transformers …`, device name on CUDA, load message, and `model ready`.
+7. If `kernels_requested()` is true (`SEB_USE_KERNELS=1`; default off), calls
+   `model.set_use_kernels(True)` now that the model is on the accelerator (from_pretrained
+   kernelized on CPU, so device-specific hub kernels did not apply); on failure calls
+   `reset_kernels()` and logs `hub kernels unavailable (...)`. Otherwise installs
+   `FallbackWarningFilter` on `transformers.integrations.hub_kernels` to drop only the two
+   known linear-attention fallback notices.
+8. `self.tokenizer = processor.tokenizer`.
+9. Effective max length = `min(SEB_MAX_LENGTH, text_config.max_position_embeddings)`.
+10. Prints `torch … transformers …`, device name on CUDA, load message, optional
+    `using hub kernels`, and `model ready`. Also sets `TRITON_DEFAULT_FP_FUSION=1` before
+    importing torch to keep Triton 3.9's default and silence its transition warning.
 
 Warm-up (`Runtime.warmup()`), which runs before binding the HTTP server:
 
@@ -1518,7 +1533,7 @@ sequenceDiagram
     participant M as make test
     participant T as test.sh
     participant S as Server /v1/decisions
-    M->>T: BASE_URL=http://127.0.0.1:8000 ./test.sh
+    M->>T: BASE_URL=http://127.0.0.1:7000 ./test.sh
     loop three cases: noul, choice, score
         T->>S: POST JSON body
         S-->>T: 200 JSON response
@@ -1546,7 +1561,7 @@ sequenceDiagram
     participant S as Server
     participant A as assets/old-man.png
     participant X as x.com / pbs.twimg.com
-    M->>T: BASE_URL=http://127.0.0.1:8000 ./test_image.sh
+    M->>T: BASE_URL=http://127.0.0.1:7000 ./test_image.sh
     T->>A: read bytes; base64 encode
     T->>S: Example 1 POST state.image=data URL, 4 questions
     S->>S: decode + Pillow RGB + 4 forward passes
