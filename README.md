@@ -84,9 +84,8 @@ Requirements:
 - [uv](https://docs.astral.sh/uv/) (`uvx` is the only package manager used)
 - Python 3.12 (uvx fetches a managed Python if needed)
 - ~19 GB of disk for the weights, plus space for uvx's package cache
-- NVIDIA CUDA, AMD ROCm, Apple MPS, or CPU. CUDA is the verified path; CPU works but is
-  slow; the AMD ROCm path (e.g. Strix Halo / Radeon 8060S, `gfx1151`) is wired up but
-  needs verification on that hardware
+- NVIDIA CUDA, AMD ROCm, Apple MPS, or CPU. CUDA and AMD ROCm are verified (ROCm on Strix
+  Halo / Radeon 8060S, `gfx1151`); CPU works but is slow
 
 `run.sh` uses `CUDA_VISIBLE_DEVICES` (default `0`) to pick an NVIDIA GPU and
 `HIP_VISIBLE_DEVICES` (default `0`) to pick an AMD GPU. On a host where GPU enumeration
@@ -176,6 +175,23 @@ Strix Halo notes (`gfx1151`, unified memory):
   request: ~2.47 s → ~1.55 s), but the `kernels` library resolves and verifies them against
   the Hugging Face Hub on every start, adding ~17 s to model load and printing `Fetching …`
   progress bars unless the cache is already warm. Default off (`0` or `auto`).
+
+Strix Halo verified configuration (`gfx1151`):
+
+- Hardware: AMD Ryzen AI MAX+ 395 w/ Radeon 8060S Graphics, 128 GB unified memory, 2 GiB
+  VRAM carve-out + ~128 GiB GTT aperture (works without raising UMA, though a larger UMA
+  carve-out can help with image/long prompts).
+- Host stack: ROCm 10.2 (`/opt/rocm/core-10.2`); auto-detected PyTorch backend `rocm10.1`;
+  `torch 2.16.0+rocm10.1`, `torchvision 0.29.2+rocm10.0`, `transformers 5.27.1`,
+  `float16`; startup prints `device AMD Radeon 8060S Graphics (rocm 7.16.26385)`.
+- `./run.sh --smoke` succeeds with expected answers (`noul 0.9963`, `choice technical
+  0.9961`, `score 1.9845`); `make test` passes with ~0.17–0.19 s per short single-question
+  request after warm-up.
+- Measured: model load ~8.3 s on the default reference path; first forward ~1.56 s,
+  subsequent short forward ~0.45 s; 1200-token text prompt ~2.47 s.
+- A `torch 2.13.0+rocm7.1` wheel segfaulted in `libhsa-runtime64.so` on the first GPU
+  allocation on this host; selecting the matching `rocm10.1` wheel fixed it. `run.sh`
+  auto-detects the host ROCm version to avoid this mismatch.
 
 ## Model download behavior
 
@@ -1233,14 +1249,27 @@ Verified on:
 - Warm-up completed in 4.3 s on this host; model load after weights are local takes a few
   seconds.
 
+Verified on AMD Strix Halo:
+
+- AMD Ryzen AI MAX+ 395 w/ Radeon 8060S Graphics (`gfx1151`), 128 GB unified memory, ROCm
+  host 10.2, Python 3.12, torch `2.16.0+rocm10.1`, torchvision `0.29.2+rocm10.0`,
+  transformers `5.27.1`, float16.
+- `./run.sh --smoke` completes with the same expected answers as the CUDA host; `make test`
+  passes at ~0.17–0.19 s per short single-question text request.
+- Model load ~8.3 s (default reference path), first text forward ~1.56 s, subsequent short
+  forward ~0.45 s; a 1200-token prompt takes ~2.47 s (or ~1.55 s with
+  `SEB_USE_KERNELS=1`). Image-test latency on this host was not measured.
+
 Notes:
 
 - **Vendor speed claims are not local measurements.** The v2 model card reports ~21.7 ms
   p50 on an RTX PRO 6000 with vLLM; this server uses direct transformers inference on an
   A5000 without extra kernels.
-- **Fallback kernels are expected.** The uvx environment does not install `causal_conv1d`
-  or `flash-linear-attention`; transformers prints notices that it uses reference PyTorch
-  implementations for those two operations. Answers are unaffected. The pinned v2 reference
+- **Fallback kernels are expected by default.** The uvx environment does not install
+  `causal_conv1d` or `flash-linear-attention`; transformers uses reference PyTorch
+  implementations for those two operations, and the server filters those two known notices
+  by default. Answers are unaffected. Set `SEB_USE_KERNELS=1` to try the hub kernels, or
+  `SEB_USE_KERNELS=0` to force the reference path explicitly. The pinned v2 reference
   server's `TorchBackend` uses the same direct-transformers approach.
 - **Calibration.** v2's card reports worse calibration than v1 (ECE 0.110 vs 0.088). Treat
   probabilities as decision scores, not perfectly calibrated risks.
