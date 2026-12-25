@@ -70,8 +70,8 @@ Environment:
   SEB_MODEL_DIR        use this weights directory (downloaded there if incomplete)
   SEB_MODEL_ID         Hugging Face repo id (default {MODEL_ID})
   SEB_MODEL_REVISION   pinned revision (default {MODEL_REVISION})
-  SEB_HOST             bind address (default 127.0.0.1)
-  SEB_PORT             port (default 7000)
+  SEB_HOST             bind address (default 192.168.1.191)
+  SEB_PORT             port (default 9000)
   SEB_DEVICE           auto, cuda (NVIDIA or AMD ROCm), mps, or cpu (default auto)
   SEB_DTYPE            auto, bfloat16, float16, or float32 (default auto)
   SEB_USE_KERNELS      1 to enable transformers/kernels hub fast kernels (default 0)
@@ -546,8 +546,8 @@ def main(argv: list[str] | None = None) -> int:
     global RUNTIME
 
     smoke, debug, download_only = parse_cli(sys.argv[1:] if argv is None else argv)
-    host = os.environ.get("SEB_HOST", "127.0.0.1")
-    port = int(os.environ.get("SEB_PORT", "7000"))
+    host = os.environ.get("SEB_HOST", "192.168.1.191")
+    port = int(os.environ.get("SEB_PORT", "9000"))
     max_length = int(os.environ.get("SEB_MAX_LENGTH", "32768"))
     image_root = os.environ.get("SEB_IMAGE_ROOT") or None
     image_max_bytes = int(os.environ.get("SEB_IMAGE_MAX_BYTES", str(MAX_IMAGE_BYTES)))

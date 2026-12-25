@@ -73,7 +73,7 @@ serves the v2 weights from your own hardware.
 
 ```sh
 make run                                    # start the server (downloads weights if missing)
-curl -s http://127.0.0.1:7000/health        # wait for {"status":"ok", ...}
+curl -s http://192.168.1.191:9000/health        # wait for {"status":"ok", ...}
 make test                                   # one request per question type
 make test-image                             # image decision test with assets/old-man.png
 make check                                  # offline unit tests, no weights needed
@@ -371,7 +371,7 @@ response, latency and checks for each:
    sketch style).
 
 ```sh
-make test-image          # or: BASE_URL=http://127.0.0.1:7000 ./test_image.sh
+make test-image          # or: BASE_URL=http://192.168.1.191:9000 ./test_image.sh
 ```
 
 Image inputs need the full multimodal checkpoint and more GPU memory than text-only
@@ -654,7 +654,7 @@ device NVIDIA RTX A5000
 loading /home/ivanrocha/github/seb-9b/models/seb-9b-v2 on cuda (bfloat16)
 model ready
 warmed up on 2 requests in 4.3s
-serving http://0.0.0.0:7000/v1/systemone
+serving http://192.168.1.191:9000/v1/systemone
 ```
 
 On a CUDA host with no extra kernels installed, transformers prints two informational
@@ -664,7 +664,7 @@ reference PyTorch implementations. That is expected here and does not change the
 ### Step 3 — verify it is up
 
 ```sh
-curl -s http://127.0.0.1:7000/health
+curl -s http://192.168.1.191:9000/health
 ```
 
 ```json
@@ -744,7 +744,7 @@ request order.
 ```sh
 make test                                    # text noul/choice/score, local server
 make test-image                              # image tests: assets/old-man.png + X header URL
-BASE_URL=http://192.168.1.198:7000 ./test.sh # or any remote server
+BASE_URL=http://192.168.1.198:9000 ./test.sh # or any remote server
 STATE="Database replica lag is growing." BASE_URL=... ./test.sh
 ```
 
@@ -798,7 +798,7 @@ Each question object:
 Example:
 
 ```sh
-curl -s http://127.0.0.1:7000/v1/decisions \
+curl -s http://192.168.1.191:9000/v1/decisions \
   -H 'Content-Type: application/json' \
   -d '{
     "model": "seb-9b-v2",
@@ -869,7 +869,7 @@ Representative error bodies:
 
 ## Worked example
 
-Actual `NO_COLOR=1 make test` output against `http://127.0.0.1:7000` on the verified host
+Actual `NO_COLOR=1 make test` output against `http://192.168.1.191:9000` on the verified host
 (NVIDIA RTX A5000, bf16). The state is identical for all three requests:
 
 ```text
@@ -1122,10 +1122,10 @@ local path (`"url": "assets/old-man.png"`); paths outside the root are rejected 
 
 | Target | Description |
 |---|---|
-| `make run` | Start the server (override with `make run PORT=9000`) |
+| `make run` | Start the server (override with `make run PORT=8000`) |
 | `make smoke` | Load the model and run one in-process request, no server |
 | `make debug` | Start the server with request / rendered-prompt / latency logging |
-| `make test` | One request per question type against `127.0.0.1:$(PORT)` |
+| `make test` | One request per question type against `$(HOST):$(PORT)` |
 | `make test-image` | Image decision tests: `assets/old-man.png` data URL + `https://x.com/irr/header_photo` remote URL |
 | `make check` | Offline unit tests for prompt, answer, image handling, snapshot and CLI logic |
 | `make help` | List targets |
@@ -1134,8 +1134,8 @@ local path (`"url": "assets/old-man.png"`); paths outside the root are rejected 
 
 | Variable | Default | Description |
 |---|---|---|
-| `PORT` | `7000` | Server port (`run.sh` maps it to `SEB_PORT`) |
-| `HOST` | `0.0.0.0` | Bind address (`run.sh` maps it to `SEB_HOST`) |
+| `PORT` | `9000` | Server port (`run.sh` maps it to `SEB_PORT`) |
+| `HOST` | `192.168.1.191` | Bind address (`run.sh` maps it to `SEB_HOST`) |
 | `SEB_DEVICE` | `auto` | `auto`, `cuda` (NVIDIA or AMD ROCm), `mps`, or `cpu` |
 | `SEB_DTYPE` | `auto` | `auto`, `bfloat16`/`bf16`, `float16`/`fp16`, or `float32`/`fp32` |
 | `SEB_USE_KERNELS` | `0` | `1` enables `transformers`/`kernels` hub fast kernels (re-kernelized after `.to(device)`); default `0` (or `auto`) uses the reference PyTorch path with the two known fallback notices filtered |
@@ -1155,7 +1155,7 @@ local path (`"url": "assets/old-man.png"`); paths outside the root are rejected 
 | `HIP_VISIBLE_DEVICES` | `0` on ROCm hosts | AMD GPU selection |
 | `SEB_SKIP_MODEL_DOWNLOAD` | `0` | `1` skips the explicit pre-download step in `run.sh` |
 | `PYTHON_VERSION` | `3.12` | Python version requested from uvx |
-| `BASE_URL` | `http://127.0.0.1:7000` | Target for `test.sh` and `test_image.sh` |
+| `BASE_URL` | `http://192.168.1.191:9000` | Target for `test.sh` and `test_image.sh` |
 | `STATE` | built-in incident text | State used by `test.sh` |
 | `TIMEOUT` | `120` | Request timeout in `test.sh` / `test_image.sh` |
 
@@ -1174,7 +1174,7 @@ Direct invocation without `run.sh` (from the repository root, where
 
 ```sh
 uvx --python 3.12 --with-editable . seb-9b-v2 --help
-SEB_MODEL_DIR=./models/seb-9b-v2 SEB_PORT=9000 \
+SEB_MODEL_DIR=./models/seb-9b-v2 SEB_PORT=8000 \
   uvx --python 3.12 --with-editable . seb-9b-v2
 uvx --python 3.12 --with-editable . python -m seb_9b_v2 --version
 ```
@@ -1182,7 +1182,7 @@ uvx --python 3.12 --with-editable . python -m seb_9b_v2 --version
 ### Useful invocations
 
 ```sh
-make run PORT=9000                            # different port
+make run PORT=8000                            # different port
 SEB_DEVICE=cpu make run                       # force CPU
 SEB_DTYPE=float16 make run                    # override precision
 TORCH_BACKEND=cpu make run                    # force a CPU torch wheel
@@ -1198,7 +1198,7 @@ SEB_IMAGE_MAX_BYTES=5000000 make run          # lower the decoded image size lim
 SEB_MAX_LENGTH=4096 make run                  # tighter prompt cap
 ./run.sh --download-model                     # ensure weights, print path, exit
 ./run.sh --version                            # model id + pinned revision
-BASE_URL=http://192.168.1.198:7000 ./test.sh   # test a remote server
+BASE_URL=http://192.168.1.198:9000 ./test.sh   # test a remote server
 NO_COLOR=1 make test                          # plain output for logs
 ```
 
@@ -1305,7 +1305,7 @@ Notes:
 | `RevisionMismatchError` / `pinned to ..., but ... was requested` | `SEB_MODEL_DIR` points at a snapshot with a different `.seb-revision`; use a matching directory or unset `SEB_MODEL_ID`/`SEB_MODEL_REVISION` overrides |
 | download appears to stall at 100% with 0 B/s | `snapshot_download` is validating/restoring existing files; wait for the final validation line. If it repeats `using existing snapshot`, the validator rejected the snapshot; inspect the missing shard/header |
 | `connection refused` from `test.sh` | server not up yet — wait for `serving http://...`, or check `/health` |
-| `make test` fails but `./test.sh` works | `make test` targets `127.0.0.1`; use `./test.sh` with `BASE_URL` for remote hosts |
+| `make test` fails but `./test.sh` works | `make test` targets `$(HOST)`; use `./test.sh` with `BASE_URL` for remote hosts |
 | `uvx: command not found` | run via `./run.sh` (installs uv if missing) or install uv from https://docs.astral.sh/uv/ |
 | CUDA unavailable / CPU used on a GPU host | check `CUDA_VISIBLE_DEVICES`, driver, and that the uvx environment resolved a CUDA wheel (`torch.__version__` should end in `+cu...`); set `TORCH_BACKEND` explicitly if needed |
 | CUDA out of memory | another process is using the GPU, or the prompt is very long; free the GPU, pick another with `CUDA_VISIBLE_DEVICES`, or lower `SEB_MAX_LENGTH` |

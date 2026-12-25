@@ -2,7 +2,7 @@
 # Image decision integration tests. Server must already be running (./run.sh or make run).
 #
 #   ./test_image.sh
-#   BASE_URL=http://127.0.0.1:7000 ./test_image.sh
+#   BASE_URL=http://192.168.1.191:9000 ./test_image.sh
 #
 # Two requests are sent:
 #   1. assets/old-man.png as a base64 data URL inside state.image
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BASE_URL="${BASE_URL:-http://127.0.0.1:7000}"
+BASE_URL="${BASE_URL:-http://192.168.1.191:9000}"
 IMAGE="$ROOT/assets/old-man.png"
 REMOTE_IMAGE_URL="https://x.com/irr/header_photo"
 TIMEOUT="${TIMEOUT:-120}"

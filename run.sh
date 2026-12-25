@@ -10,7 +10,7 @@
 # Weights are downloaded on first use into models/seb-9b-v2.
 #
 #   ./run.sh
-#   PORT=7000 ./run.sh
+#   PORT=8000 ./run.sh
 #   SEB_DEVICE=cpu ./run.sh
 #   SEB_DTYPE=float16 ./run.sh
 #   TORCH_BACKEND=cpu ./run.sh    # force a CPU torch wheel (smaller download)
@@ -21,7 +21,7 @@
 #   HIP_VISIBLE_DEVICES=1 ./run.sh    # choose another AMD GPU
 #
 # Request example:
-#   curl -s http://127.0.0.1:7000/v1/decisions \
+#   curl -s http://192.168.1.191:9000/v1/decisions \
 #     -H 'Content-Type: application/json' \
 #     -d '{"model":"seb-9b-v2","state":"Checkout is failing for every customer.","questions":{"urgent":{"type":"noul","instructions":"Is this urgent?"}}}'
 
@@ -31,8 +31,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODEL_DIR="${SEB_MODEL_DIR:-$ROOT/models/seb-9b-v2}"
 MODEL_ID="${SEB_MODEL_ID:-ironbcc/Seb-9B-v2}"
 MODEL_REVISION="${SEB_MODEL_REVISION:-5dfc2c261a8f7ff4c9e8e3998a38214e5d6cf1b6}"
-HOST="${HOST:-0.0.0.0}"
-PORT="${PORT:-7000}"
+HOST="${HOST:-192.168.1.191}"
+PORT="${PORT:-9000}"
 SEB_DEVICE="${SEB_DEVICE:-auto}"
 SEB_DTYPE="${SEB_DTYPE:-auto}"
 SEB_MAX_LENGTH="${SEB_MAX_LENGTH:-32768}"

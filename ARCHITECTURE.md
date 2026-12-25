@@ -255,8 +255,8 @@ rejected.
 | `REMOTE_USER_AGENT` | `Twitterbot/1.0` | `src/seb_9b_v2/images.py` |
 | Supported image MIME types | `image/png`, `image/jpeg`, `image/webp` | `src/seb_9b_v2/images.py` |
 | `usage.output_tokens` | always `0` | `src/seb_9b_v2/server.py` |
-| `HOST` / `PORT` (run.sh) | `0.0.0.0` / `7000` | `run.sh` |
-| `SEB_HOST` / `SEB_PORT` (direct server) | `127.0.0.1` / `7000` | `src/seb_9b_v2/server.py` |
+| `HOST` / `PORT` (run.sh) | `192.168.1.191` / `9000` | `run.sh` |
+| `SEB_HOST` / `SEB_PORT` (direct server) | `192.168.1.191` / `9000` | `src/seb_9b_v2/server.py` |
 | Log payload truncation | 500 characters (`MAX_LOG_BODY`) | `src/seb_9b_v2/server.py` |
 
 ### 3.6 Configuration surface
@@ -450,8 +450,8 @@ flowchart TD
 
 | Variable | Default | Use |
 |---|---|---|
-| `SEB_HOST` | `127.0.0.1` | Bind host (run.sh sets `0.0.0.0` unless overridden) |
-| `SEB_PORT` | `7000` | Bind port |
+| `SEB_HOST` | `192.168.1.191` | Bind host (run.sh sets `HOST` unless overridden) |
+| `SEB_PORT` | `9000` | Bind port |
 | `SEB_MAX_LENGTH` | `32768` | Requested prompt cap |
 | `SEB_IMAGE_ROOT` | unset (`None`) | Enables local image paths under this directory |
 | `SEB_IMAGE_MAX_BYTES` | `20,971,520` | Maximum decoded image bytes |
@@ -1439,8 +1439,8 @@ for those operations and logs informational notices once.
 ### 11.1 Trust model
 
 - The server has **no authentication, authorization, TLS, or rate limiting**.
-- `run.sh` defaults to `HOST=0.0.0.0` (all interfaces); direct server invocation defaults to
-  `SEB_HOST=127.0.0.1`. Run it only on trusted networks or behind an authenticating reverse
+- `run.sh` defaults to `HOST=192.168.1.191`; direct server invocation defaults to
+  `SEB_HOST=192.168.1.191`. Run it only on trusted networks or behind an authenticating reverse
   proxy/firewall.
 - The HTTP API allows callers to cause GPU work (local DoS) and, when a remote image URL is
   supplied, outbound HTTPS requests from the server.
@@ -1533,7 +1533,7 @@ sequenceDiagram
     participant M as make test
     participant T as test.sh
     participant S as Server /v1/decisions
-    M->>T: BASE_URL=http://127.0.0.1:7000 ./test.sh
+    M->>T: BASE_URL=http://192.168.1.191:9000 ./test.sh
     loop three cases: noul, choice, score
         T->>S: POST JSON body
         S-->>T: 200 JSON response
@@ -1542,7 +1542,7 @@ sequenceDiagram
     T->>T: print summary table
 ```
 
-- Target: `make test` → `BASE_URL=http://127.0.0.1:$(PORT) ./test.sh`.
+- Target: `make test` → `BASE_URL=http://$(HOST):$(PORT) ./test.sh`.
 - Requires an already-running server; it does not start one.
 - Uses `curl` for requests, `jq` or bundled `python3` for pretty printing; JSON is printed
   in colour on a TTY unless `NO_COLOR=1` (and `FORCE_COLOR=1` overrides piped output).
@@ -1561,7 +1561,7 @@ sequenceDiagram
     participant S as Server
     participant A as assets/old-man.png
     participant X as x.com / pbs.twimg.com
-    M->>T: BASE_URL=http://127.0.0.1:7000 ./test_image.sh
+    M->>T: BASE_URL=http://192.168.1.191:9000 ./test_image.sh
     T->>A: read bytes; base64 encode
     T->>S: Example 1 POST state.image=data URL, 4 questions
     S->>S: decode + Pillow RGB + 4 forward passes
@@ -1604,8 +1604,8 @@ sequenceDiagram
 | `make check` | `uvx --python 3.12 --with-editable . python -m unittest discover -s tests -t . -v` | no | no |
 | `make help` | lists targets | no | no |
 
-`PORT=9000 make run` changes `run.sh`'s port; `make test PORT=9000` and
-`make test-image PORT=9000` target that port via `BASE_URL`.
+`PORT=8000 make run` changes `run.sh`'s port; `make test PORT=8000` and
+`make test-image PORT=8000` target that port via `BASE_URL`.
 
 ## 13. Extension guide
 
