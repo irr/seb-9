@@ -1,0 +1,11 @@
+# Runtime stack verified with Seb-9B-v2 on this project's test host.
+# Package management for this project is uvx-only; this file is passed with
+# `uvx --with-requirements requirements.txt`. Torch's CUDA/CPU flavour comes
+# from the default PyPI wheel or an explicit `uvx --torch-backend` (see run.sh).
+torch==2.16.0
+torchvision==0.29.2
+transformers==5.27.1
+huggingface-hub==2.8.0
+safetensors==0.8.0
+pillow==13.0.0
+accelerate==1.16.0
