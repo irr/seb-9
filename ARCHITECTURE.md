@@ -147,7 +147,7 @@ Client ──HTTP──▶ ThreadingHTTPServer
 | Parameters (checkpoint tensors) | 9,653,104,368 (~9.65B) |
 | Loaded inference class | `Qwen3_5ForConditionalGeneration` via `AutoModelForImageTextToText` |
 | Processor | `AutoProcessor` (tokenizer + Qwen3-VL image/video processor) |
-| Prompt format | v2 `candidate-v2` (see [§8](#81-prompt-construction)) |
+| Prompt format | v2 `candidate-v2` (see [§8](#82-prompt-construction)) |
 | Dtype on verified host | bfloat16 |
 | Model positional limit | 262,144 tokens; server default cap is 32,768 |
 
@@ -759,7 +759,160 @@ lines:
 
 ## 8. Text decision flow
 
-### 8.1 Prompt construction
+### 8.1 Data representations and who generates `input_ids`
+
+This section expands the boundary between transport (base64/URL), image decoding
+(Pillow), tokenization/processing (the Hugging Face tokenizer and processor), and the model
+forward pass.
+
+#### 8.1.1 Three representations: bytes, `PIL.Image`, tensors
+
+```mermaid
+flowchart LR
+    Data["data:image/...;base64,..."] -->|"base64 decode"| Bytes["bytes (encoded PNG/JPEG/WebP)"]
+    URL["https:// URL"] -->|"fetch + optional HTML meta hop"| Bytes
+    Path["local path"] -->|"read file under SEB_IMAGE_ROOT"| Bytes
+    Bytes -->|"Pillow: open, validate, convert RGB"| PIL["PIL.Image.Image (RGB pixels)"]
+    PIL -->|"AutoProcessor(text, images)"| Tensors["model inputs: input_ids, pixel_values, ..."]
+    Text["candidate-v2 prompt text"] -->|"tokenizer / AutoProcessor"| Tensors
+    Tensors -->|"one model forward pass"| Logits["final-position logits (248,320 vocab entries)"]
+    Logits -->|"select option-key entries, softmax, project"| Answers["answers"]
+```
+
+| Stage | Python type | Produced by | Meaning | Example: `assets/old-man.png` |
+|---|---|---|---|---|
+| Encoded file | `bytes` | `decode_data_url()`, `_fetch_remote_image()` (HTTP body), or `_read_local_image()` | Compressed PNG/JPEG/WebP bytes as stored or transmitted | 2,811,763 bytes |
+| Decoded image | `PIL.Image.Image` | `_pil_open_rgb()`: `Image.open(BytesIO(raw)).convert("RGB")` | Decoded pixel matrix, mode and dimensions | 1067×1600, mode `RGB` |
+| Model inputs | `BatchFeature` / `torch.Tensor` values | `Runtime.image_option_probabilities()` via `self.processor(...)` | Token IDs plus image tensors | see §8.1.3 |
+| Logits | `torch.Tensor` | One forward pass of `Qwen3_5ForConditionalGeneration` | Unnormalised scores over the vocabulary at the final position | 248,320 entries |
+| Answers | `dict` | Softmax over option-key logits + `seb_core.project_answer()` | Probabilities and argmax / expected value | `noul: 0.9988`, etc. |
+
+Key distinctions:
+
+- **`PIL.Image` is not `bytes`.** `raw = path.read_bytes()` is the encoded file;
+  `Image.open(BytesIO(raw))` decodes it into pixels. `image.tobytes()` would return raw RGB
+  pixel bytes (not the original PNG) and is not used here.
+- **`pixel_values` is not `bytes` either.** It is a float32 tensor of resized, patched,
+  normalised image data produced by the processor from the RGB `PIL.Image`.
+- **Base64 and URLs converge at the byte stage.** For the same image bytes, all steps after
+  Pillow are identical regardless of whether the bytes came from a data URL, an HTTPS
+  fetch, or a local file. Different images (for example the X banner versus
+  `old-man.png`) have different bytes, tensors, and answers.
+
+#### 8.1.2 Ownership of `input_ids` generation
+
+```text
+Runtime.load()
+  processor = AutoProcessor.from_pretrained(model_dir, local_files_only=True)
+  tokenizer = processor.tokenizer
+
+Text-only request:
+  seb_core.build_prompt()
+    -> tokenizer.apply_chat_template(messages, tokenize=False, ...)        -> prompt string
+  seb_core.encode_candidates()
+    -> tokenizer.encode(prompt, add_special_tokens=False)                  -> prompt_ids: list[int]
+    -> tokenizer.encode(prompt + key, add_special_tokens=False)            -> option-key IDs (output side)
+  Runtime.option_probabilities()
+    -> torch.tensor([prompt_ids], dtype=torch.long, device=...)            -> input_ids tensor
+
+Image request:
+  seb_images.build_image_prompt()
+    -> processor.apply_chat_template(messages, tokenize=False, ...)        -> string with <|image_pad|>
+  Runtime.image_option_probabilities()
+    -> self.processor(text=[image_prompt], images=[image], return_tensors="pt")
+         -> inputs["input_ids"]         expanded token IDs
+         -> inputs["attention_mask"]
+         -> inputs["mm_token_type_ids"]
+         -> inputs["pixel_values"]
+         -> inputs["image_grid_thw"]
+```
+
+| Component | Responsibility | Creates `input_ids`? |
+|---|---|---|
+| Hugging Face tokenizer (`Qwen3_5Tokenizer`, `processor.tokenizer`) | Maps the chat-templated text to vocabulary IDs using `tokenizer.json` / `tokenizer_config.json` | **Yes**, in the text-only path |
+| Hugging Face processor (`Qwen3VLProcessor` = tokenizer + image processor) | Tokenizes text, computes image patch grid and `pixel_values`, expands image-pad placeholders into repeated image token IDs | **Yes**, in the image path |
+| `seb_core.py` | Builds and validates request/prompt strings; calls the tokenizer in `encode_candidates()`; projects answers | No (delegates tokenization; does not invent IDs) |
+| `seb_images.py` | Detects `state.image`, resolves bytes → RGB `PIL.Image`, and builds image chat messages/strings | No |
+| `Runtime` (`serve_seb_9b.py`) | Calls tokenizer/processor, wraps `prompt_ids` in a tensor for text-only requests, moves processor outputs to the device, calls the model | No manual tokenization; assembles/forwards tensors |
+| Model (`Qwen3_5ForConditionalGeneration`) | Consumes `input_ids` and optional image tensors and returns logits | **No** — it never generates `input_ids` |
+
+Processor expansion in detail:
+
+1. `processor.apply_chat_template(..., tokenize=False, enable_thinking=False)` emits one
+   `<|vision_start|><|image_pad|><|vision_end|>` placeholder block for the image followed by
+   the JSON payload.
+2. `processor(text=[image_prompt], images=[image], return_tensors="pt")` tokenizes the
+   text, runs the image processor to produce `pixel_values` and `image_grid_thw`, and
+   replaces the single `<|image_pad|>` placeholder with the number of image token IDs
+   implied by the grid (for `old-man.png`, roughly 1,650 positions).
+3. The resulting `input_ids` contains token IDs for the system message, user JSON payload,
+   template special tokens, and the expanded image tokens. It is the input sequence the
+   language model reads, with image positions later filled by vision-encoder embeddings.
+
+Examples observed on the verified host:
+
+- Text-only test prompts: `noul` 102 tokens, `choice` 118 tokens, `score` 106 tokens.
+- `old-man.png` questions: ~1,743 forward input tokens per question, about 1,650 of them
+  image tokens; the four-question test reports `usage.input_tokens: 6972`.
+- X banner URL questions: `usage.input_tokens: 2367` for four questions.
+
+The model is never asked to generate `input_ids` or any tokens; there is no `generate()`
+call and no decoding loop.
+
+#### 8.1.3 What the processor returns for an image
+
+`Runtime.image_option_probabilities()` calls:
+
+```python
+inputs = self.processor(text=[image_prompt], images=[image], return_tensors="pt")
+input_tokens = int(inputs["input_ids"].shape[-1])
+moved = {key: value.to(self.device) if hasattr(value, "to") else value for key, value in inputs.items()}
+logits = self.model(**moved, use_cache=False, logits_to_keep=1).logits[0, -1, :].float()
+```
+
+For a probe with `assets/old-man.png`, the processor returned (shapes depend on prompt
+wording and image size):
+
+| Key | Example shape / dtype | Role |
+|---|---|---|
+| `input_ids` | `(1, 1739)` int64 | Token sequence: template + JSON + expanded image placeholder tokens |
+| `attention_mask` | `(1, 1739)` int64 | Marks real tokens versus padding |
+| `mm_token_type_ids` | `(1, 1739)` int64 | Per-position modality marker (text/image/video) for multimodal processing |
+| `pixel_values` | `(6600, 1536)` float32 | Normalised image patches derived from the RGB `PIL.Image`; input to the vision encoder |
+| `image_grid_thw` | `(1, 3)` int64 | Temporal/height/width patch grid; tells the model how to arrange vision features |
+
+#### 8.1.4 `input_ids` versus option-key IDs versus logits
+
+| Object | What it is | Example | Used where |
+|---|---|---|---|
+| `input_ids` | IDs of the tokens **read** by the model | 102 tokens for the text `noul` test; ~1,743 for an `old-man.png` question | Model input tensor |
+| Option-key IDs | Vocabulary IDs of the candidate **answer** tokens | `Y` = 56, `N` = 45, `A` = 32 for the pinned tokenizer | Index logits at the final position |
+| Logits | Unnormalised model scores over the vocabulary | 248,320 values at the final position | Option-key entries are selected and softmaxed |
+
+```python
+prompt = build_prompt(self.tokenizer, prompt_state, spec)              # string, no tokenization
+prompt_ids, key_ids = encode_candidates(                               # validates keys at assistant prefix
+    self.tokenizer, prompt, spec.options, qid
+)
+
+# Text-only: input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=self.device)
+# Image:      inputs = self.processor(text=[image_prompt], images=[image], return_tensors="pt")
+
+logits = model(**inputs, use_cache=False, logits_to_keep=1).logits[0, -1, :].float()
+selected = logits[[key_ids[key] for key in key_ids]]
+probabilities = torch.softmax(selected, dim=-1)
+```
+
+- **Option-key IDs are not part of `input_ids`.** They are candidate next tokens whose
+  logits are read after the input forward pass. `encode_candidates()` checks that
+  appending a key to the prompt yields exactly one token, but the key is never appended to
+  the actual model input.
+- `prompt_ids` and `input_ids` coincide for text-only prompts (a list then a tensor). For
+  image prompts the text-only `prompt` is still used to derive/validate `key_ids`, while
+  `input_ids` comes from the processor with expanded image tokens.
+- Because no output token is generated, the response's `usage.output_tokens` is always `0`.
+
+### 8.2 Prompt construction
 
 `seb_core.build_user_content(state, spec)` creates a JSON object with fields in this exact
 order:
@@ -809,7 +962,7 @@ Option rendering examples:
 | `choice` | `{"billing": "money", "technical": null}` | `"A": "billing: money"`, `"B": "technical"` |
 | `score` | `["low", "mid", "high"]` | `"0": "0: low"`, `"1": "1: mid"`, `"2": "2: high"` |
 
-### 8.2 Candidate key encoding and validation
+### 8.3 Candidate key encoding and validation
 
 `encode_candidates(tokenizer, prompt, options, qid)`:
 
@@ -829,7 +982,7 @@ and `Y`/`N` pass with the pinned tokenizer.
 Note: for each key the full `prompt + key` string is tokenized; normal requests have 2–10
 option keys, and the max 160-choice case is still bounded by the 32k prompt cap.
 
-### 8.3 Text forward pass
+### 8.4 Text forward pass
 
 `Runtime.option_probabilities(prompt_ids, key_ids, qid)`:
 
@@ -855,7 +1008,7 @@ option keys, and the max 160-choice case is still bounded by the 32k prompt cap.
 The model is in eval mode; no sampling, temperature, stop token, cache, or decoding loop is
 involved.
 
-### 8.4 Projection
+### 8.5 Projection
 
 `project_answer(spec, probabilities)` first checks that every option key has a finite,
 non-negative probability. Let `r(x)` mean round-half-even to four decimals with `-0.0`
@@ -872,7 +1025,7 @@ unit. `confidence` is always the probability of the top option/level. This is a 
 difference from v2's reference server, which uses chance-corrected `choice_confidence`
 and distance-based `score_confidence`.
 
-### 8.5 Text flow diagram
+### 8.6 Text flow diagram
 
 ```mermaid
 sequenceDiagram
@@ -899,7 +1052,7 @@ sequenceDiagram
     R-->>R: {"model", "answers", "usage"}
 ```
 
-### 8.6 Worked example (text)
+### 8.7 Worked example (text)
 
 Input state:
 `"Checkout has been failing for every customer for the last hour. Orders are blocked and support is getting refund demands."`
@@ -1099,6 +1252,9 @@ questions in `test_image.sh` completed in ~1.5 s end-to-end including fetch. X a
 banner rather than the avatar.
 
 ### 9.6 Multimodal forward pass
+
+See [§8.1](#81-data-representations-and-who-generates-input_ids) for the distinction
+between bytes, `PIL.Image`, tensors, `input_ids`, and option-key IDs.
 
 Once `image` is loaded, each question still runs its own forward pass. The flow for a
 question with an image is:
@@ -1469,6 +1625,11 @@ sequenceDiagram
 | Term | Meaning |
 |---|---|
 | `noul` | Yes/no decision type returning P(true) as `noul` |
+| `input_ids` | Integer token IDs of the sequence read by the model; generated by the tokenizer (text) or processor (image, with expanded image tokens) |
+| Option-key IDs | Vocabulary IDs of candidate answer tokens (`Y`, `N`, `A`…`FN`, `0`…`9`), computed by the tokenizer via `encode_candidates()` and used to index final logits; never appended to `input_ids` |
+| `pixel_values` | Float tensor of normalised image patches produced by the image processor from the RGB `PIL.Image` |
+| `PIL.Image` | Pillow image object holding decoded pixels, mode, and dimensions — not encoded file bytes |
+| `image_grid_thw` | Patch grid (temporal, height, width) returned by the processor to lay out vision features |
 | `choice` | Single-label choice with 2–160 options and full probabilities |
 | `score` | Ordered 2–10 level scale; `score` is expected value, `confidence` is top-level probability |
 | Candidate-v2 | v2 prompt format: compact ASCII JSON, fixed field order, `<` escaped, option rendering per v2 reference |
