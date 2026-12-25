@@ -23,8 +23,7 @@ from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from model_store import resolve_model_dir
-from seb_core import (
+from .core import (
     BASE_MODEL,
     BASE_MODEL_REVISION,
     LICENSE,
@@ -39,14 +38,14 @@ from seb_core import (
     project_answer,
     validate_request,
 )
-from seb_images import (
+from .images import (
     MAX_IMAGE_BYTES,
     build_image_prompt,
     extract_state_image,
     load_image,
 )
+from .model_store import resolve_model_dir
 
-APP_ROOT = Path(__file__).resolve().parent
 MAX_LOG_BODY = 500
 RUNTIME: "Runtime | None" = None
 
@@ -54,9 +53,10 @@ USAGE = f"""\
 { MODEL_NAME } server
 
 Usage:
-  serve_seb_9b.py [--smoke] [--debug]
-  serve_seb_9b.py --download-model
-  serve_seb_9b.py --help | --version
+  seb-9b-v2 [--smoke] [--debug]
+  seb-9b-v2 --download-model
+  seb-9b-v2 --help | --version
+  python -m seb_9b_v2 [--smoke] [--debug]
 
 Options:
   --smoke           load the model, answer one in-process request, and exit
@@ -490,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
     model_id = os.environ.get("SEB_MODEL_ID") or MODEL_ID
     revision = os.environ.get("SEB_MODEL_REVISION") or MODEL_REVISION
     model_dir = resolve_model_dir(
-        repo_root=APP_ROOT,
+        repo_root=Path.cwd(),
         model_id=model_id,
         revision=revision,
     )

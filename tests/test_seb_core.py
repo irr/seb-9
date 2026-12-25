@@ -4,13 +4,9 @@ from __future__ import annotations
 
 import json
 import math
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from seb_core import (  # noqa: E402
+from seb_9b_v2.core import (
     CHOICE_KEYS,
     MODEL_DIR_NAME,
     MODEL_ID,

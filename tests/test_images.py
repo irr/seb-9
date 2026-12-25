@@ -6,16 +6,13 @@ import base64
 import json
 import os
 import socket
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from seb_core import SYSTEM_PROMPT, build_user_content, prepare_question  # noqa: E402
-from seb_images import (  # noqa: E402
+from seb_9b_v2.core import SYSTEM_PROMPT, build_user_content, prepare_question
+from seb_9b_v2.images import (
     build_image_messages,
     build_image_prompt,
     decode_data_url,
@@ -181,13 +178,13 @@ class RemoteUrlTests(unittest.TestCase):
     def test_public_address_is_allowed_and_private_is_rejected(self):
         public = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
         private = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443))]
-        with mock.patch("seb_images.socket.getaddrinfo", return_value=public):
+        with mock.patch("seb_9b_v2.images.socket.getaddrinfo", return_value=public):
             self.assertEqual(validate_remote_url("https://example.com/a.png"), "example.com")
             self.assertEqual(
                 validate_remote_url("https://example.com/irr/header_photo?x=1"),
                 "example.com",
             )
-        with mock.patch("seb_images.socket.getaddrinfo", return_value=private):
+        with mock.patch("seb_9b_v2.images.socket.getaddrinfo", return_value=private):
             with self.assertRaisesRegex(ValueError, "non-public address"):
                 validate_remote_url("https://example.com/a.png")
 

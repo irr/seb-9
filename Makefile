@@ -21,8 +21,8 @@ debug: ## Start the server with request/prompt/latency logging
 test: ## Send one request per question type (server must be running)
 	BASE_URL="http://127.0.0.1:$(PORT)" ./test.sh
 
-test-image: ## Run the image decision test with assets/old-man.png (server must be running)
+test-image: ## Run image decision tests: assets/old-man.png + https://x.com/irr/header_photo (server must be running)
 	BASE_URL="http://127.0.0.1:$(PORT)" ./test_image.sh
 
-check: ## Run offline unit tests for prompt, answer and snapshot logic (no weights needed)
-	python3 -m unittest discover -s tests -t . -v
+check: ## Run offline unit tests through uvx (no weights needed)
+	uvx --python 3.12 --with-editable . python -m unittest discover -s tests -t . -v

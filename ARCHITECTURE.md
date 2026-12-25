@@ -68,14 +68,14 @@ The server is a **decision model wrapper, not a chat server**:
 flowchart LR
     Client["Client / test.sh / test_image.sh"]
     Run["run.sh"]
-    UVX["uvx environment<br/>requirements.txt"]
-    subgraph App["Python process: serve_seb_9b.py"]
+    UVX["uvx --with-editable .<br/>pyproject.toml"]
+    subgraph App["Python process: seb-9b-v2<br/>(src/seb_9b_v2/server.py)"]
         Handler["HTTP Handler"]
         Runtime["Runtime"]
         Lock["Inference lock"]
     end
-    Core["seb_core.py"]
-    Images["seb_images.py"]
+    Core["core.py"]
+    Images["images.py"]
     Store["model_store.py"]
     Model["Qwen3_5ForConditionalGeneration<br/>+ AutoProcessor"]
     Disk[("models/seb-9b-v2")]
@@ -120,13 +120,16 @@ Client ──HTTP──▶ ThreadingHTTPServer
 
 | Path | Role |
 |---|---|
-| `run.sh` | Shell entrypoint; selects torch backend and launches the server through `uvx` |
-| `serve_seb_9b.py` | CLI, `Runtime`, HTTP `Handler`, warm-up, logging, health payload |
-| `seb_core.py` | Pure, standard-library-only request validation, prompt construction, key encoding, answer projection |
-| `seb_images.py` | Image source policy, data-URL/local/remote loading, Pillow decoding, image chat messages |
-| `model_store.py` | Snapshot resolution, completeness validation, download-if-missing, revision marker |
-| `requirements.txt` | Pinned runtime stack consumed by `uvx` |
-| `tests/` | Offline unit tests (`unittest`) |
+| `pyproject.toml` | Project metadata, Python requirement (`>=3.12,<3.13`), pinned runtime dependencies, `uv_build` build backend, and `seb-9b-v2` console script |
+| `.python-version` | Default Python version (3.12) for uv-aware tooling |
+| `run.sh` | Shell entrypoint; selects torch backend, exports `SEB_*` env (including a default `SEB_MODEL_DIR`), and launches the server through `uvx --with-editable .` |
+| `src/seb_9b_v2/__init__.py` | Package docstring and `__version__` |
+| `src/seb_9b_v2/__main__.py` | `python -m seb_9b_v2` entrypoint forwarding to `server.main()` |
+| `src/seb_9b_v2/server.py` | CLI, `Runtime`, HTTP `Handler`, warm-up, logging, health payload; console entrypoint `seb_9b_v2.server:main` |
+| `src/seb_9b_v2/core.py` | Pure, standard-library-only request validation, prompt construction, key encoding, answer projection |
+| `src/seb_9b_v2/images.py` | Image source policy, data-URL/local/remote loading, Pillow decoding, image chat messages |
+| `src/seb_9b_v2/model_store.py` | Snapshot resolution, completeness validation, download-if-missing, revision marker |
+| `tests/` | Offline unit tests (`unittest`); imports updated to `seb_9b_v2.*` |
 | `test.sh` | Live text-decision integration test (`make test`) |
 | `test_image.sh` | Live image-decision integration tests (`make test-image`) |
 | `assets/old-man.png` | Local test image (1067×1600 RGBA PNG) |
@@ -174,7 +177,7 @@ this server.
 | Field | Required | Notes |
 |---|---|---|
 | `model` | no | Echoed back; defaults to `seb-9b-v2` if omitted |
-| `state` | yes | Validated by `seb_core.validate_state()`; may be a JSON value or an image state object |
+| `state` | yes | Validated by `core.validate_state()`; may be a JSON value or an image state object |
 | `questions` | yes | Non-empty object; each question validated before any forward pass |
 | `images` / `videos` | no | Top-level fields are **rejected** when non-empty; use `state.image` |
 
@@ -240,27 +243,28 @@ rejected.
 
 | Constant | Value | Defined in |
 |---|---|---|
-| `MAX_CHOICES` / `MIN_CHOICES` | 160 / 2 | `seb_core.py` |
-| `MAX_SCORE_LEVELS` / `MIN_SCORE_LEVELS` | 10 / 2 | `seb_core.py` |
-| `SEB_MAX_LENGTH` default | 32,768 forward input tokens per question | `serve_seb_9b.py` |
+| `MAX_CHOICES` / `MIN_CHOICES` | 160 / 2 | `src/seb_9b_v2/core.py` |
+| `MAX_SCORE_LEVELS` / `MIN_SCORE_LEVELS` | 10 / 2 | `src/seb_9b_v2/core.py` |
+| `SEB_MAX_LENGTH` default | 32,768 forward input tokens per question | `src/seb_9b_v2/server.py` |
 | Model positional limit | 262,144 | `config.json` via `text_config.max_position_embeddings` |
-| State depth limit | 64 | `seb_core.py` |
-| `MAX_IMAGE_BYTES` / `SEB_IMAGE_MAX_BYTES` default | 20 × 1024 × 1024 = 20,971,520 bytes | `seb_images.py` |
-| `REMOTE_IMAGE_TIMEOUT` | 20 seconds | `seb_images.py` |
-| `REMOTE_HTML_MAX_BYTES` | 2 × 1024 × 1024 = 2,097,152 bytes | `seb_images.py` |
-| `REMOTE_MAX_REDIRECTS` | 5 | `seb_images.py` |
-| `REMOTE_USER_AGENT` | `Twitterbot/1.0` | `seb_images.py` |
-| Supported image MIME types | `image/png`, `image/jpeg`, `image/webp` | `seb_images.py` |
-| `usage.output_tokens` | always `0` | `serve_seb_9b.py` |
+| State depth limit | 64 | `src/seb_9b_v2/core.py` |
+| `MAX_IMAGE_BYTES` / `SEB_IMAGE_MAX_BYTES` default | 20 × 1024 × 1024 = 20,971,520 bytes | `src/seb_9b_v2/images.py` |
+| `REMOTE_IMAGE_TIMEOUT` | 20 seconds | `src/seb_9b_v2/images.py` |
+| `REMOTE_HTML_MAX_BYTES` | 2 × 1024 × 1024 = 2,097,152 bytes | `src/seb_9b_v2/images.py` |
+| `REMOTE_MAX_REDIRECTS` | 5 | `src/seb_9b_v2/images.py` |
+| `REMOTE_USER_AGENT` | `Twitterbot/1.0` | `src/seb_9b_v2/images.py` |
+| Supported image MIME types | `image/png`, `image/jpeg`, `image/webp` | `src/seb_9b_v2/images.py` |
+| `usage.output_tokens` | always `0` | `src/seb_9b_v2/server.py` |
 | `HOST` / `PORT` (run.sh) | `0.0.0.0` / `8000` | `run.sh` |
-| `SEB_HOST` / `SEB_PORT` (direct server) | `127.0.0.1` / `8000` | `serve_seb_9b.py` |
-| Log payload truncation | 500 characters (`MAX_LOG_BODY`) | `serve_seb_9b.py` |
+| `SEB_HOST` / `SEB_PORT` (direct server) | `127.0.0.1` / `8000` | `src/seb_9b_v2/server.py` |
+| Log payload truncation | 500 characters (`MAX_LOG_BODY`) | `src/seb_9b_v2/server.py` |
 
 ### 3.6 Configuration surface
 
 `run.sh` reads `PORT`, `HOST`, `SEB_DEVICE`, `SEB_DTYPE`, `SEB_MAX_LENGTH`, `SEB_MODEL_ID`,
 `SEB_MODEL_REVISION`, `SEB_MODEL_DIR`, `TORCH_BACKEND`, `PYTHON_VERSION`, `DEBUG`,
-`SEB_SKIP_MODEL_DOWNLOAD`. It exports `SEB_HOST`, `SEB_PORT`, `SEB_MODEL_ID`,
+`SEB_SKIP_MODEL_DOWNLOAD`. It exports `SEB_MODEL_DIR` (default
+`<repository>/models/seb-9b-v2`), `SEB_HOST`, `SEB_PORT`, `SEB_MODEL_ID`,
 `SEB_MODEL_REVISION`, `SEB_DEVICE`, `SEB_DTYPE`, `SEB_MAX_LENGTH`, and (when `DEBUG=1`)
 `SEB_DEBUG=1`. Variables such as `SEB_IMAGE_ROOT`, `SEB_IMAGE_MAX_BYTES`, `SEB_DEBUG`,
 and `SEB_SMOKE` pass through untouched.
@@ -278,14 +282,26 @@ The server reads these variables in `main()`: `SEB_HOST`, `SEB_PORT`, `SEB_MAX_L
   handles `--help` itself; rejects unknown arguments with exit code 2.
 - Ensures `uvx` exists (installs uv to `~/.local/bin` if missing).
 - Detects NVIDIA and decides whether to pass `--torch-backend cpu`.
-- Exports server environment variables.
-- Runs the explicit pre-download step (`serve_seb_9b.py --download-model`) unless skipped,
+- Exports server environment variables, including `SEB_MODEL_DIR` defaulting to
+  `<repository>/models/seb-9b-v2`.
+- Builds `UVX_ARGS=(--python "$PYTHON_VERSION" --with-editable "$ROOT" [--torch-backend B])`.
+- Runs the explicit pre-download step `uvx ... seb-9b-v2 --download-model` unless skipped,
   `--version`, or `--download-model`.
-- `exec`s `uvx --python 3.12 --with-requirements requirements.txt python serve_seb_9b.py …`.
+- `exec`s `uvx ... seb-9b-v2 <args>`.
 
 It never creates a virtualenv, never calls `uv pip`, and never downloads weights itself.
+`uvx --with-editable "$ROOT"` installs the local project from `pyproject.toml` in editable
+mode into an isolated cached tool environment and runs its `seb-9b-v2` console script
+(`seb_9b_v2.server:main`). The same CLI is reachable via
+`uvx --with-editable . python -m seb_9b_v2` or `python -m seb_9b_v2` inside that environment.
 
-### 4.2 `serve_seb_9b.py`
+Editable mode is deliberate. With uv 0.10.4, `uvx --from .` caches the built wheel/tool
+environment and does not rebuild when files under `src/` change (even with `--refresh`),
+so the server would keep running stale code after edits. Layering an editable install over
+the tool environment with `--with-editable` makes each run import the current `src/` tree
+while still resolving dependencies from `pyproject.toml`.
+
+### 4.2 `src/seb_9b_v2/server.py`
 
 | Symbol | Responsibility |
 |---|---|
@@ -303,7 +319,7 @@ It never creates a virtualenv, never calls `uv pip`, and never downloads weights
 | `Handler` | `BaseHTTPRequestHandler` subclass for GET/POST routing, locking, logging, errors |
 | `main(argv)` | CLI → model resolution → runtime load → smoke or warm-up + server |
 
-### 4.3 `seb_core.py`
+### 4.3 `src/seb_9b_v2/core.py`
 
 Pure logic with **standard-library imports only** (no torch, transformers, Pillow, or
 network). This allows offline tests and keeps prompt/answer rules independent of the model
@@ -324,7 +340,7 @@ runtime.
 | `project_answer()` | Probability distribution → `noul`/`choice`/`score` answer object |
 | `_round()` | Round to 4 decimals and normalize `-0.0` to `0.0` |
 
-### 4.4 `seb_images.py`
+### 4.4 `src/seb_9b_v2/images.py`
 
 | Symbol | Responsibility |
 |---|---|
@@ -339,7 +355,7 @@ runtime.
 | `load_image()` | Source dispatch (data / HTTPS / local) and decode through an injectable opener/fetcher for tests |
 | `build_image_messages()` / `build_image_prompt()` | System + user content list with image first and JSON text second; render through processor chat template |
 
-### 4.5 `model_store.py`
+### 4.5 `src/seb_9b_v2/model_store.py`
 
 | Symbol | Responsibility |
 |---|---|
@@ -377,11 +393,11 @@ flowchart TD
     B --> C{"uvx available?"}
     C -->|"no"| C1["Install uv to ~/.local/bin"] --> D
     C -->|"yes"| D["Detect NVIDIA; choose torch backend"]
-    D --> E["Build UVX_ARGS: --python 3.12 --with-requirements requirements.txt [--torch-backend B]"]
-    E --> F["Export SEB_MODEL_ID, SEB_MODEL_REVISION, SEB_HOST, SEB_PORT, SEB_DEVICE, SEB_DTYPE, SEB_MAX_LENGTH, SEB_DEBUG(optional)"]
+    D --> E["Build UVX_ARGS: --python 3.12 --with-editable REPO [--torch-backend B]"]
+    E --> F["Export SEB_MODEL_DIR (default REPO/models/seb-9b-v2), SEB_MODEL_ID, SEB_MODEL_REVISION, SEB_HOST, SEB_PORT, SEB_DEVICE, SEB_DTYPE, SEB_MAX_LENGTH, SEB_DEBUG(optional)"]
     F --> G{"NEEDS_MODEL=1 and SEB_SKIP_MODEL_DOWNLOAD != 1?"}
-    G -->|"yes"| P["uvx ... python serve_seb_9b.py --download-model"]
-    G -->|"no"| I["exec uvx ... python serve_seb_9b.py ARGS"]
+    G -->|"yes"| P["uvx ... seb-9b-v2 --download-model"]
+    G -->|"no"| I["exec uvx ... seb-9b-v2 ARGS"]
     P --> I
 ```
 
@@ -399,15 +415,19 @@ Key decisions:
 | `SEB_SKIP_MODEL_DOWNLOAD=1` | Skip the pre-download `--download-model` call; server still resolves/downloads lazily in main |
 | `DEBUG=1` | Export `SEB_DEBUG=1` (unless already set) |
 
-`requirements.txt` pins `torch==2.16.0`, `torchvision==0.29.2`, `transformers==5.27.1`,
-`huggingface-hub==2.8.0`, `safetensors==0.8.0`, `pillow==13.0.0`, and `accelerate==1.16.0`.
-`uvx` caches the isolated environment; the first invocation downloads the stack.
+`pyproject.toml` pins `torch==2.16.0`, `torchvision==0.29.2`, `transformers==5.27.1`,
+`huggingface-hub==2.8.0`, `safetensors==0.8.0`, `pillow==13.0.0`, and `accelerate==1.16.0`
+under `[project].dependencies`, and declares `seb-9b-v2 = "seb_9b_v2.server:main"` under
+`[project.scripts]`. Build metadata uses the `uv_build` backend. `uvx` caches the isolated
+tool environment and downloaded wheels; the project itself is installed editable via
+`--with-editable` (see §4.1). No `.venv` or `uv.lock` is used. (uv requires
+`pyproject.toml`, not YAML.)
 
 ### 5.2 Python server CLI flow
 
 ```mermaid
 flowchart TD
-    A["python serve_seb_9b.py [args]"] --> B["parse_cli(argv)"]
+    A["seb-9b-v2 [args] / python -m seb_9b_v2 [args]"] --> B["parse_cli(argv)"]
     B -->|"--help" / "--version"| Z["Print and exit 0 (torch not imported)"]
     B -->|"unknown flag"| E["Print usage to stderr; exit 2"]
     B --> C["main(): read env config"]
@@ -432,7 +452,7 @@ flowchart TD
 | `SEB_IMAGE_MAX_BYTES` | `20,971,520` | Maximum decoded image bytes |
 | `SEB_MODEL_ID` | `ironbcc/Seb-9B-v2` | Model repo identity/download |
 | `SEB_MODEL_REVISION` | pinned `5dfc2c26…` | Revision pin |
-| `SEB_MODEL_DIR` | unset | Explicit snapshot directory |
+| `SEB_MODEL_DIR` | unset (run.sh exports `<repo>/models/seb-9b-v2`) | Explicit snapshot directory; direct CLI falls back to `./models/seb-9b-v2` under the current working directory |
 | `SEB_DEVICE` | `auto` | Device request |
 | `SEB_DTYPE` | `auto` | Dtype request |
 | `SEB_SMOKE` / `SEB_DEBUG` | `0` | Env equivalents of `--smoke` / `--debug` |
@@ -506,7 +526,7 @@ Health payload fields:
 | `status` | `"ok"` |
 | `model` | `seb-9b-v2` |
 | `model_id`, `revision` | Effective model ID and revision (env overrides or pinned defaults) |
-| `base_model`, `base_revision`, `license` | Constants in `seb_core.py` |
+| `base_model`, `base_revision`, `license` | Constants in `src/seb_9b_v2/core.py` |
 | `device`, `dtype` | Runtime selections |
 | `max_length` | Effective max length |
 | `images` | `true` |
@@ -524,10 +544,10 @@ Any other GET path returns `404 {"error":"not found"}`.
 flowchart TD
     A["resolve_model_dir()"] --> B{"SEB_MODEL_DIR set?"}
     B -->|"yes"| E["ensure_snapshot(explicit path)"]
-    B -->|"no"| C["Candidates: repo/models/seb-9b-v2, then cwd/models/seb-9b-v2"]
+    B -->|"no"| C["Candidates: base/models/seb-9b-v2, then cwd/models/seb-9b-v2"]
     C --> D{"Candidate has complete files and compatible marker?"}
     D -->|"yes"| R["Adopt marker if missing; print using existing snapshot; return candidate"]
-    D -->|"no"| E2["ensure_snapshot(repo/models/seb-9b-v2)"]
+    D -->|"no"| E2["ensure_snapshot(base/models/seb-9b-v2)"]
     E --> CHECK{"Marker mismatch?"}
     CHECK -->|"yes"| X["Raise RevisionMismatchError"]
     CHECK -->|"no"| COMPLETE{"Snapshot complete?"}
@@ -540,22 +560,26 @@ flowchart TD
 
 Rules in detail:
 
-1. **`SEB_MODEL_DIR`** — if set, that directory is used. It is downloaded into if
-   incomplete. If it carries a `.seb-revision` marker for a different revision,
-   `_ensure_snapshot()` raises `RevisionMismatchError`.
+1. **`SEB_MODEL_DIR`** — if set, that directory is used. `run.sh` always exports it,
+   defaulting to `<repository>/models/seb-9b-v2`, so the normal launcher targets the
+   repository's existing snapshot regardless of the caller's working directory. It is
+   downloaded into if incomplete. If it carries a `.seb-revision` marker for a different
+   revision, `_ensure_snapshot()` raises `RevisionMismatchError`.
 2. **Existing local snapshots** — without `SEB_MODEL_DIR`, the resolver checks
-   `repo_root/models/seb-9b-v2` then `cwd/models/seb-9b-v2` (deduplicated by resolved
-   path). A candidate is accepted only when complete and its marker is absent or equal to
+   `base/models/seb-9b-v2` then `cwd/models/seb-9b-v2` (deduplicated by resolved path),
+   where `base` is the `repo_root` argument. `server.main()` passes `Path.cwd()` as
+   `repo_root`, so a direct `uvx --with-editable . seb-9b-v2` uses the current directory as its
+   base. A candidate is accepted only when complete and its marker is absent or equal to
    the requested revision. A candidate with a wrong marker is skipped. An accepted snapshot
    without a marker gets one written (best effort).
 3. **Download target** — if no existing snapshot is accepted, the target is
-   `repo_root/models/seb-9b-v2`. `snapshot_download()` is called via `huggingface_hub` with
-   the repo ID, pinned revision, and local directory. The same completeness check runs
-   after download; success writes the revision marker.
+   `base/models/seb-9b-v2`. `snapshot_download()` is called via `huggingface_hub` with the
+   repo ID, pinned revision, and local directory. The same completeness check runs after
+   download; success writes the revision marker.
 
 `run.sh` performs the `--download-model` pre-step by default, so missing weights are
 reported before the server process starts. There is no compiled-binary path in this
-project; only source execution is supported.
+project; execution goes through `uvx --with-editable .` and the installed `seb_9b_v2` package.
 
 ### 6.2 Completeness validation
 
@@ -614,8 +638,8 @@ sequenceDiagram
     participant H as Handler thread
     participant L as RUNTIME.lock
     participant R as Runtime
-    participant Core as seb_core
-    participant Img as seb_images
+    participant Core as core
+    participant Img as images
     participant M as Model / Processor
     C->>H: POST /v1/decisions JSON body
     H->>H: parse JSON; redact state.image for log
@@ -785,7 +809,7 @@ flowchart LR
 | Decoded image | `PIL.Image.Image` | `_pil_open_rgb()`: `Image.open(BytesIO(raw)).convert("RGB")` | Decoded pixel matrix, mode and dimensions | 1067×1600, mode `RGB` |
 | Model inputs | `BatchFeature` / `torch.Tensor` values | `Runtime.image_option_probabilities()` via `self.processor(...)` | Token IDs plus image tensors | see §8.1.3 |
 | Logits | `torch.Tensor` | One forward pass of `Qwen3_5ForConditionalGeneration` | Unnormalised scores over the vocabulary at the final position | 248,320 entries |
-| Answers | `dict` | Softmax over option-key logits + `seb_core.project_answer()` | Probabilities and argmax / expected value | `noul: 0.9988`, etc. |
+| Answers | `dict` | Softmax over option-key logits + `core.project_answer()` | Probabilities and argmax / expected value | `noul: 0.9988`, etc. |
 
 Key distinctions:
 
@@ -807,16 +831,16 @@ Runtime.load()
   tokenizer = processor.tokenizer
 
 Text-only request:
-  seb_core.build_prompt()
+  core.build_prompt()
     -> tokenizer.apply_chat_template(messages, tokenize=False, ...)        -> prompt string
-  seb_core.encode_candidates()
+  core.encode_candidates()
     -> tokenizer.encode(prompt, add_special_tokens=False)                  -> prompt_ids: list[int]
     -> tokenizer.encode(prompt + key, add_special_tokens=False)            -> option-key IDs (output side)
   Runtime.option_probabilities()
     -> torch.tensor([prompt_ids], dtype=torch.long, device=...)            -> input_ids tensor
 
 Image request:
-  seb_images.build_image_prompt()
+  images.build_image_prompt()
     -> processor.apply_chat_template(messages, tokenize=False, ...)        -> string with <|image_pad|>
   Runtime.image_option_probabilities()
     -> self.processor(text=[image_prompt], images=[image], return_tensors="pt")
@@ -831,9 +855,9 @@ Image request:
 |---|---|---|
 | Hugging Face tokenizer (`Qwen3_5Tokenizer`, `processor.tokenizer`) | Maps the chat-templated text to vocabulary IDs using `tokenizer.json` / `tokenizer_config.json` | **Yes**, in the text-only path |
 | Hugging Face processor (`Qwen3VLProcessor` = tokenizer + image processor) | Tokenizes text, computes image patch grid and `pixel_values`, expands image-pad placeholders into repeated image token IDs | **Yes**, in the image path |
-| `seb_core.py` | Builds and validates request/prompt strings; calls the tokenizer in `encode_candidates()`; projects answers | No (delegates tokenization; does not invent IDs) |
-| `seb_images.py` | Detects `state.image`, resolves bytes → RGB `PIL.Image`, and builds image chat messages/strings | No |
-| `Runtime` (`serve_seb_9b.py`) | Calls tokenizer/processor, wraps `prompt_ids` in a tensor for text-only requests, moves processor outputs to the device, calls the model | No manual tokenization; assembles/forwards tensors |
+| `src/seb_9b_v2/core.py` | Builds and validates request/prompt strings; calls the tokenizer in `encode_candidates()`; projects answers | No (delegates tokenization; does not invent IDs) |
+| `src/seb_9b_v2/images.py` | Detects `state.image`, resolves bytes → RGB `PIL.Image`, and builds image chat messages/strings | No |
+| `Runtime` (`src/seb_9b_v2/server.py`) | Calls tokenizer/processor, wraps `prompt_ids` in a tensor for text-only requests, moves processor outputs to the device, calls the model | No manual tokenization; assembles/forwards tensors |
 | Model (`Qwen3_5ForConditionalGeneration`) | Consumes `input_ids` and optional image tensors and returns logits | **No** — it never generates `input_ids` |
 
 Processor expansion in detail:
@@ -914,7 +938,7 @@ probabilities = torch.softmax(selected, dim=-1)
 
 ### 8.2 Prompt construction
 
-`seb_core.build_user_content(state, spec)` creates a JSON object with fields in this exact
+`core.build_user_content(state, spec)` creates a JSON object with fields in this exact
 order:
 
 ```text
@@ -1071,7 +1095,7 @@ pass instead of a text-only pass.
 
 ### 9.1 Image state extraction
 
-`seb_images.extract_state_image(state)` is called immediately after request validation,
+`images.extract_state_image(state)` is called immediately after request validation,
 before any prompt is built:
 
 ```mermaid
@@ -1232,7 +1256,7 @@ observed flow is:
 
 ```mermaid
 sequenceDiagram
-    participant R as Runtime / seb_images
+    participant R as Runtime / images
     participant X as x.com
     participant P as pbs.twimg.com
     R->>X: GET /irr/header_photo (User-Agent Twitterbot/1.0)
@@ -1450,17 +1474,22 @@ for those operations and logs informational notices once.
 
 ### 12.1 Offline tests (`make check`)
 
-`make check` runs `python3 -m unittest discover -s tests -t . -v`. These tests import only
-the pure modules (`seb_core`, `seb_images`, `model_store`) and `serve_seb_9b.parse_cli`;
-they do not load torch/Pillow or touch the network or weights.
+`make check` runs
+`uvx --python 3.12 --with-editable . python -m unittest discover -s tests -t . -v`. The package is
+built/installed from `pyproject.toml` in an isolated uvx environment; no system Python or
+`.venv` is used. These tests import only the pure modules (`seb_9b_v2.core`,
+`seb_9b_v2.images`, `seb_9b_v2.model_store`) and `seb_9b_v2.server.parse_cli`; they do not
+load torch/Pillow or touch the network or weights. The `python3`-based `curl`/`jq`
+fallbacks in `test.sh` and the `test_image.sh` client remain client-side helpers only and
+install no packages.
 
 ```mermaid
 flowchart LR
-    A["make check"] --> B["unittest discover tests/"]
-    B --> C["test_seb_core.py<br/>questions, prompts, keys, projection"]
-    B --> D["test_images.py<br/>state.image, data URLs, paths, remote policy, meta tags"]
-    B --> E["test_model_store.py<br/>resolution, marker, safetensors validation, download policy"]
-    B --> F["test_cli.py<br/>flags, env defaults, help/version"]
+    A["make check"] --> B["uvx --with-editable . python -m unittest discover tests/"]
+    B --> C["tests/test_seb_core.py<br/>questions, prompts, keys, projection"]
+    B --> D["tests/test_images.py<br/>state.image, data URLs, paths, remote policy, meta tags"]
+    B --> E["tests/test_model_store.py<br/>resolution, marker, safetensors validation, download policy"]
+    B --> F["tests/test_cli.py<br/>flags, env defaults, help/version"]
     C --> G["53 tests pass"]
     D --> G
     E --> G
@@ -1469,17 +1498,17 @@ flowchart LR
 
 Coverage highlights:
 
-- `test_seb_core.py`: v2 identity/keys; `noul` defaults/criteria; choice wide keys and
+- `tests/test_seb_core.py`: v2 identity/keys; `noul` defaults/criteria; choice wide keys and
   2–160 bounds; score 2–10 and index rendering; state validation (NaN/Inf/type/depth);
   candidate-v2 compact escaped prompt; prefix key tokenization errors; projection math and
   ten-level score.
-- `test_images.py`: `extract_state_image` shapes/rewrites; data URL decode/limits/MIME;
+- `tests/test_images.py`: `extract_state_image` shapes/rewrites; data URL decode/limits/MIME;
   local root containment/traversal; HTTPS fetcher injection; HTTPS-only and SSRF address
   validation (with mocked DNS); meta-tag preference/fallbacks; image message structure.
-- `test_model_store.py`: resolution precedence; marker adoption; explicit mismatch refusal;
+- `tests/test_model_store.py`: resolution precedence; marker adoption; explicit mismatch refusal;
   wrong-marker skipping; incomplete/truncated/corrupt snapshots; download targets; env
   overrides. Fake downloads write real minimal safetensors shards.
-- `test_cli.py`: flag combinations, env defaults, help/version exit before runtime,
+- `tests/test_cli.py`: flag combinations, env defaults, help/version exit before runtime,
   unknown argument exit 2, `RUNTIME` remains unset.
 
 ### 12.2 Text integration test (`make test`)
@@ -1557,7 +1586,7 @@ sequenceDiagram
 | `make debug` | `./run.sh --debug` | — | yes |
 | `make test` | `./test.sh` with local `BASE_URL` | yes | server has them |
 | `make test-image` | `./test_image.sh` with local `BASE_URL` | yes | server has them; network for URL example |
-| `make check` | `python3 -m unittest discover -s tests -t . -v` | no | no |
+| `make check` | `uvx --python 3.12 --with-editable . python -m unittest discover -s tests -t . -v` | no | no |
 | `make help` | lists targets | no | no |
 
 `PORT=9000 make run` changes `run.sh`'s port; `make test PORT=9000` and
@@ -1567,7 +1596,7 @@ sequenceDiagram
 
 ### 13.1 Add or change a question type
 
-1. `seb_core.py`: add to `QUESTION_TYPES`, implement preparation (options/output labels) in
+1. `src/seb_9b_v2/core.py`: add to `QUESTION_TYPES`, implement preparation (options/output labels) in
    `prepare_question` and its helper, extend `project_answer()`.
 2. Ensure option keys remain single tokens at the assistant prefix; add them to the
    relevant key list and `encode_candidates()` will enforce tokenization.
@@ -1577,7 +1606,7 @@ sequenceDiagram
 
 ### 13.2 Add an image source class
 
-1. Add validation/resolution in `seb_images.load_image()` (dispatch by URL scheme/path).
+1. Add validation/resolution in `images.load_image()` (dispatch by URL scheme/path).
 2. Enforce: scheme allowlist, SSRF/public-address or root containment checks, size cap,
    supported MIME/format, error messages, and optional injection for offline tests.
 3. Add tests in `tests/test_images.py`; update `README.md`, `ARCHITECTURE.md`, and this
@@ -1586,7 +1615,7 @@ sequenceDiagram
 ### 13.3 Change the model or revision
 
 1. Update `MODEL_ID`, `MODEL_REVISION`, `MODEL_NAME`, `MODEL_DIR_NAME`, base model fields
-   (and tokenizer/prompt/key constants if the new model changes them) in `seb_core.py`.
+   (and tokenizer/prompt/key constants if the new model changes them) in `src/seb_9b_v2/core.py`.
 2. Update `run.sh` defaults (`MODEL_ID`, `MODEL_REVISION`) and README provenance.
 3. Download/validate using `./run.sh --download-model`; verify the revision marker and
    expected parameter/fingerprint checks.
@@ -1637,18 +1666,18 @@ sequenceDiagram
 | Wide choice keys | 160 single-token choice keys from the v2 reference server |
 | Marker | `.seb-revision` file in a snapshot recording its pinned revision |
 | Snapshot | A local directory containing model config, tokenizer files, index, and safetensors shards |
-| Runtime | Loaded processor/model/device/dtype state and per-request decision logic in `serve_seb_9b.py` |
+| Runtime | Loaded processor/model/device/dtype state and per-request decision logic in `src/seb_9b_v2/server.py` |
 | Lock | The single `threading.Lock` serialising all `decide()` calls |
 
 Primary source files by concern:
 
 | Concern | File / symbols |
 |---|---|
-| Entrypoint / env | `run.sh`, `serve_seb_9b.main`, `serve_seb_9b.parse_cli` |
-| HTTP | `serve_seb_9b.Handler`, `Runtime.health_payload` |
+| Entrypoint / env | `run.sh`, `seb_9b_v2.server.main`, `seb_9b_v2.server.parse_cli` |
+| HTTP | `seb_9b_v2.server.Handler`, `Runtime.health_payload` |
 | Inference | `Runtime.load`, `Runtime.option_probabilities`, `Runtime.image_option_probabilities`, `Runtime._probabilities` |
 | Request pipeline | `Runtime.decide` |
-| Text contract / readout | `seb_core.validate_request`, `prepare_question`, `build_prompt`, `encode_candidates`, `project_answer` |
-| Image sources / policy | `seb_images.extract_state_image`, `decode_data_url`, `validate_remote_url`, `extract_meta_image_url`, `_fetch_remote_image`, `load_image`, `build_image_prompt` |
+| Text contract / readout | `core.validate_request`, `prepare_question`, `build_prompt`, `encode_candidates`, `project_answer` |
+| Image sources / policy | `images.extract_state_image`, `decode_data_url`, `validate_remote_url`, `extract_meta_image_url`, `_fetch_remote_image`, `load_image`, `build_image_prompt` |
 | Weights | `model_store.resolve_model_dir`, `_ensure_snapshot`, `has_snapshot_files`, `_safetensors_payload_size` |
 | Verification | `tests/`, `test.sh`, `test_image.sh`, `Makefile` |

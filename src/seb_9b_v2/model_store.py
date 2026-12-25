@@ -12,7 +12,7 @@ import struct
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from seb_core import MODEL_DIR_NAME, MODEL_ID, MODEL_REVISION
+from .core import MODEL_DIR_NAME, MODEL_ID, MODEL_REVISION
 
 REVISION_MARKER = ".seb-revision"
 WEIGHT_INDEX = "model.safetensors.index.json"

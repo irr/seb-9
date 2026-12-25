@@ -1,0 +1,22 @@
+[project]
+name = "seb-9b-v2"
+version = "0.1.0"
+description = "Local Jev/System One-compatible server for Seb-9B-v2, a 9.65B multimodal decision model."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch==2.16.0",
+    "torchvision==0.29.2",
+    "transformers==5.27.1",
+    "huggingface-hub==2.8.0",
+    "safetensors==0.8.0",
+    "pillow==13.0.0",
+    "accelerate==1.16.0",
+]
+
+[project.scripts]
+seb-9b-v2 = "seb_9b_v2.server:main"
+
+[build-system]
+requires = ["uv_build>=0.10.4,<0.15"]
+build-backend = "uv_build"

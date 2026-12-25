@@ -5,21 +5,18 @@ from __future__ import annotations
 import io
 import json
 import struct
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from model_store import (  # noqa: E402
+from seb_9b_v2.model_store import (
     REVISION_MARKER,
     RevisionMismatchError,
     resolve_model_dir,
     snapshot_revision,
 )
-from seb_core import MODEL_DIR_NAME, MODEL_ID, MODEL_REVISION  # noqa: E402
+from seb_9b_v2.core import MODEL_DIR_NAME, MODEL_ID, MODEL_REVISION
 
 PAYLOAD = b"weights"
 

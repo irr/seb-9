@@ -1,6 +1,12 @@
 # Python
 __pycache__/
 *.py[cod]
+*.egg-info/
+
+# Optional local environments / build output (uvx itself uses its cache, not .venv)
+.venv/
+dist/
+build/
 
 # Model weights and download cache (~19 GB; downloaded on first run)
 models/

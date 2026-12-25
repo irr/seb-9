@@ -3,9 +3,11 @@
 # Weights: https://huggingface.co/ironbcc/Seb-9B-v2
 #
 # Package management is uvx-only: no virtualenv is created and nothing is
-# installed with pip/uv pip. Each run uses an isolated, cached uvx environment
-# built from requirements.txt; weights are downloaded by the server on first
-# use into models/seb-9b-v2.
+# installed with pip/uv pip. Each run invokes this project through
+# `uvx --with-editable .`, which builds an isolated, cached tool environment
+# from its pyproject.toml and loads the current src/ tree on every run.
+# (--from . caches a built wheel and can keep stale code after edits.)
+# Weights are downloaded on first use into models/seb-9b-v2.
 #
 #   ./run.sh
 #   PORT=8000 ./run.sh
@@ -24,6 +26,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MODEL_DIR="${SEB_MODEL_DIR:-$ROOT/models/seb-9b-v2}"
 MODEL_ID="${SEB_MODEL_ID:-ironbcc/Seb-9B-v2}"
 MODEL_REVISION="${SEB_MODEL_REVISION:-5dfc2c261a8f7ff4c9e8e3998a38214e5d6cf1b6}"
 HOST="${HOST:-0.0.0.0}"
@@ -85,11 +88,12 @@ if [[ -z "$TORCH_BACKEND" ]]; then
   fi
 fi
 
-UVX_ARGS=(--python "$PYTHON_VERSION" --with-requirements "$ROOT/requirements.txt")
+UVX_ARGS=(--python "$PYTHON_VERSION" --with-editable "$ROOT")
 if [[ -n "$TORCH_BACKEND" ]]; then
   UVX_ARGS+=(--torch-backend "$TORCH_BACKEND")
 fi
 
+export SEB_MODEL_DIR="$MODEL_DIR"
 export SEB_MODEL_ID="$MODEL_ID"
 export SEB_MODEL_REVISION="$MODEL_REVISION"
 export SEB_DEVICE
@@ -104,7 +108,7 @@ fi
 # Explicitly materialise the pinned snapshot before loading the model. The
 # server also resolves it lazily when started directly.
 if [[ "$NEEDS_MODEL" == 1 && "${SEB_SKIP_MODEL_DOWNLOAD:-0}" != "1" ]]; then
-  uvx "${UVX_ARGS[@]}" python "$ROOT/serve_seb_9b.py" --download-model
+  uvx "${UVX_ARGS[@]}" seb-9b-v2 --download-model
 fi
 
-exec uvx "${UVX_ARGS[@]}" python "$ROOT/serve_seb_9b.py" "${ARGS[@]}"
+exec uvx "${UVX_ARGS[@]}" seb-9b-v2 "${ARGS[@]}"
