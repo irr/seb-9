@@ -1,5 +1,7 @@
 # seb-9b-v2
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-lightgrey.svg)](https://github.com/the-shop/mitnc/blob/main/versions/MITNC-1.0/LICENSE)
+
 A local, self-contained server for [**ironbcc/Seb-9B-v2**](https://huggingface.co/ironbcc/Seb-9B-v2)
 — a 9B multimodal **decision** model built on `Qwen/Qwen3.5-9B`. You give it a `state`
 (text, JSON, or an image reference) and a schema of typed questions; it returns a
@@ -68,6 +70,7 @@ serves the v2 weights from your own hardware.
 - [Performance and caveats](#performance-and-caveats)
 - [Troubleshooting](#troubleshooting)
 - [Files](#files)
+- [License](#license)
 
 ## Quick start
 
@@ -1360,3 +1363,15 @@ Notes:
 
 The model weights are the [HF release](https://huggingface.co/ironbcc/Seb-9B-v2), licensed
 Apache-2.0. This repository only serves them; inspect the model card before deploying.
+
+## License
+
+This repo's own code and documentation are licensed under the
+[MIT + No Claude License (MITNC-1.0)](https://github.com/the-shop/mitnc/blob/main/versions/MITNC-1.0/LICENSE),
+Copyright (c) 2026 irr — see [`LICENSE`](LICENSE). MITNC-1.0 is source-available,
+not OSI open source.
+
+The downloaded model snapshot in `models/seb-9b-v2/` (weights, tokenizer, processor,
+and its own `LICENSE`) is a third-party release from
+[ironbcc/Seb-9B-v2](https://huggingface.co/ironbcc/Seb-9B-v2) and remains under the
+Apache-2.0 license.

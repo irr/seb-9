@@ -3,6 +3,8 @@ name = "seb-9b-v2"
 version = "0.1.0"
 description = "Local Jev/System One-compatible server for Seb-9B-v2, a 9.65B multimodal decision model."
 readme = "README.md"
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "torch==2.16.0",
