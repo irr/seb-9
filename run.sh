@@ -27,7 +27,7 @@
 
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 MODEL_DIR="${SEB_MODEL_DIR:-$ROOT/models/seb-9b-v2}"
 MODEL_ID="${SEB_MODEL_ID:-ironbcc/Seb-9B-v2}"
 MODEL_REVISION="${SEB_MODEL_REVISION:-5dfc2c261a8f7ff4c9e8e3998a38214e5d6cf1b6}"
